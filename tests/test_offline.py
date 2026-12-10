@@ -164,6 +164,8 @@ def test_model_failover_on_overload():
         r = eng.ask("q", "quick", "gemini-3.1-flash-lite")
     finally:
         eng._run = real
-    assert calls == ["gemini-3.1-flash-lite", "gemini-3.5-flash"], calls
-    assert r.model == "gemini-3.5-flash" and not r.error
+    assert calls[0] == "gemini-3.1-flash-lite" and len(calls) == 2, calls
+    assert r.model == calls[1] and not r.error
+    from curie import llm
+    assert llm.is_cooling("gemini-3.1-flash-lite") and llm.preferred_order()[-1] == "gemini-3.1-flash-lite"
     assert r.trace[0]["kind"] == "fallback" and "503" in r.trace[0]["detail"]
