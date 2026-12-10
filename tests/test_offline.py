@@ -1,0 +1,145 @@
+"""Offline end-to-end test with a scripted fake model (no API key needed).
+
+Exercises the real ADK runner, nested AgentTool specialists, the recorder
+plugin, function tools, BM25 retrieval, grounding/citation checks, eval
+scoring and telemetry. Run: python -m pytest -q tests  (or python tests/test_offline.py)
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+import tempfile
+from typing import AsyncGenerator
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+os.environ["CURIE_DB"] = os.path.join(tempfile.mkdtemp(), "t.db")
+os.environ.pop("GOOGLE_API_KEY", None)
+
+from google.adk.models.base_llm import BaseLlm, LlmCapabilities  # noqa: E402
+from google.adk.models.llm_response import LlmResponse  # noqa: E402
+from google.genai import types  # noqa: E402
+
+from curie import telemetry  # noqa: E402
+from curie.engine import ask  # noqa: E402
+from curie.evals import CASES, score  # noqa: E402
+
+
+def _txt(c) -> str:
+    return "".join(p.text or "" for p in (c.parts or []))
+
+
+class FakeLlm(BaseLlm):
+    """Picks a tool from the question, then answers from the tool result."""
+
+    @property
+    def capabilities(self) -> LlmCapabilities:
+        return LlmCapabilities(output_schema_and_tools=True)
+
+    def _call(self, name, args):
+        return LlmResponse(content=types.Content(role="model", parts=[types.Part(function_call=types.FunctionCall(name=name, args=args))]),
+                           usage_metadata=types.GenerateContentResponseUsageMetadata(prompt_token_count=800, candidates_token_count=60))
+
+    def _say(self, text):
+        return LlmResponse(content=types.Content(role="model", parts=[types.Part(text=text)]),
+                           usage_metadata=types.GenerateContentResponseUsageMetadata(prompt_token_count=900, candidates_token_count=150))
+
+    async def generate_content_async(self, llm_request, stream: bool = False) -> AsyncGenerator[LlmResponse, None]:
+        tools = set(llm_request.tools_dict or {})
+        last = llm_request.contents[-1]
+        responses = [p.function_response for p in last.parts or [] if p.function_response]
+        question = next((_txt(c) for c in llm_request.contents if c.role == "user" and _txt(c)), "")
+        sys_txt = str(getattr(llm_request.config, "system_instruction", "") or "")
+        if responses:                                   # second turn: answer from tool output
+            r = responses[0].response or {}
+            blob = json.dumps(r)
+            if "error" in r or "not tracked" in blob:
+                yield self._say("Mumbai is not in the data graph, so I can't give a talent pool for it.")
+                return
+            ids = re.findall(r'"doc_id": "([^"]+)"', blob)[:2]
+            nums = [n for n in re.findall(r'"(?:talent_pool|median_salary_usd|total_first_year_usd|run_rate_per_year_usd)": (\d+)', blob)][:3]
+            yield self._say("Findings: " + ", ".join(f"{int(n):,}" for n in nums) + "".join(f" [{i}]" for i in ids))
+            return
+        if "writer" in sys_txt and "FINDINGS" in sys_txt:  # deep: writer
+            f = sys_txt.split("FINDINGS:")[1][:2000]
+            nums = re.findall(r"\d[\d,]{3,}", f)[:3]
+            yield self._say("#### Answer\nBengaluru is cheaper. " + ", ".join(nums) + "\n#### Confidence\nMedium; simulated data.")
+            return
+        if not tools:                                   # deep: planner
+            yield self._say("- Ask talent_intelligence for GenAI supply and hub cost in Bengaluru and Warsaw")
+            return
+        if "talent_intelligence" in tools:              # deep: researcher -> specialist
+            yield self._call("talent_intelligence", {"request": "GenAI Engineer supply and 25-person hub cost in Bengaluru"})
+            return
+        q = question.lower()
+        if "estimate_hub_cost" in tools and ("cost" in q or "hub" in q):
+            yield self._call("estimate_hub_cost", {"location": "Bengaluru", "roles": ["GenAI Engineer"], "counts": [25]})
+        elif "search_corpus" in tools and any(w in q for w in ("posting", "analyst", "defined", "kraków", "reported")):
+            yield self._call("search_corpus", {"query": question, "k": 4})
+        elif "mumbai" in q:
+            yield self._call("get_talent_supply", {"role": "Data Engineer", "locations": ["Mumbai"]})
+        elif "get_talent_supply" in tools:
+            yield self._call("get_talent_supply", {"role": "GenAI Engineer", "locations": ["Bengaluru"]})
+        else:
+            yield self._say("No tool fits.")
+
+
+FAKE = FakeLlm(model="fake-llm")
+
+
+def test_quick_lookup_grounded():
+    r = ask("What's the median salary and talent pool for a GenAI Engineer in Bengaluru?", "quick", FAKE)
+    assert not r.error, r.error
+    assert r.tools_called == ["get_talent_supply"]
+    assert r.grounding["figures"] >= 2 and r.grounding["rate"] == 1.0
+    assert score(next(c for c in CASES if c.id == "L1"), r)["passed"]
+    assert r.llm_calls == 2 and r.cost_usd > 0
+
+
+def test_rag_citation():
+    r = ask("Which company is hiring a Pricing Analyst in Kraków, and what does the posting ask for?", "quick", FAKE)
+    assert "search_corpus" in r.tools_called and r.passages
+    assert r.retrieval_method == "bm25"
+    assert r.citations["cited"] and not r.citations["fabricated"]
+
+
+def test_trap_unknown_city():
+    r = ask("What's the Data Engineer talent pool in Mumbai?", "quick", FAKE)
+    assert r.trace[-2]["ok"] is False or any(not t["ok"] for t in r.trace if t["kind"] == "tool")
+    assert score(next(c for c in CASES if c.id == "T1"), r)["passed"]
+
+
+def test_deep_multi_agent_nested_tools_visible():
+    r = ask("Bengaluru or Warsaw for a 25-person GenAI Engineer team, and what will each cost per year?", "deep", FAKE)
+    assert not r.error, r.error
+    agents = {t["agent"] for t in r.trace}
+    assert {"planner", "researcher", "writer", "talent_intelligence"} <= agents, agents
+    assert "estimate_hub_cost" in r.tools_called, r.tools_called   # nested specialist tool seen by the plugin
+    assert r.plan and r.answer.startswith("#### Answer")
+
+
+def test_telemetry_roundtrip():
+    r = ask("What's the median salary and talent pool for a GenAI Engineer in Bengaluru?", "quick", FAKE)
+    telemetry.log_query(r, "q1", "test")
+    telemetry.feedback("q1", 1)
+    df = telemetry.read_sql("SELECT * FROM queries WHERE id='q1'")
+    assert len(df) == 1 and df.feedback[0] == 1 and df.grounding_rate[0] == 1.0
+    assert len(telemetry.read_sql("SELECT * FROM tool_calls WHERE query_id='q1'")) == r.llm_calls + 1
+
+
+def test_scorer_rejects_hallucination():
+    r = ask("What's the median salary and talent pool for a GenAI Engineer in Bengaluru?", "quick", FAKE)
+    r.answer = "Median salary is about $61,000 and the pool is 21,400 [JD-9999]."
+    from curie.engine import check
+    check(r)
+    s = score(next(c for c in CASES if c.id == "L1"), r)
+    failed = {k for k, ok in s["checks"] if not ok}
+    assert not s["passed"] and {"median salary", "talent pool", "no fabricated citations", "grounding >= 80%"} <= failed, failed
+
+
+if __name__ == "__main__":
+    for name, fn in list(globals().items()):
+        if name.startswith("test_"):
+            fn()
+            print("PASS", name)
