@@ -212,21 +212,27 @@ async def _run(question: str, mode: str, model: str, history: list[dict] | None)
     return res
 
 
-FALLBACK_CHAIN = [m.strip() for m in os.getenv("CURIE_FALLBACK_MODELS", "gemini-3.1-flash-lite,gemini-3.5-flash,gemini-3.6-flash").split(",") if m.strip()]
-TRANSIENT = re.compile(r"\b(503|429|500|502|504)\b|UNAVAILABLE|RESOURCE_EXHAUSTED|overloaded|high demand", re.I)
+TRANSIENT = re.compile(r"\b(503|429|500|502|504|404)\b|UNAVAILABLE|RESOURCE_EXHAUSTED|NOT_FOUND|overloaded|high demand", re.I)
+MAX_FAILOVERS = int(os.getenv("CURIE_MAX_FAILOVERS", "4"))
 
 
 def ask(question: str, mode: str = "quick", model: str = DEFAULT_MODEL, history: list[dict] | None = None) -> Result:
     """Run once; if the model stays overloaded or rate-limited after its retries, fail over down the chain."""
     if not isinstance(model, str):
         return asyncio.run(_run(question, mode, model, history))
-    chain = [model] + [m for m in FALLBACK_CHAIN if m != model]
+    from . import llm
+    order = [m for m in llm.preferred_order() if m != model]
+    first = [model] if not llm.is_cooling(model) else []
+    chain = (first + order)[:MAX_FAILOVERS + 1] or [model]
     tried, t0 = [], time.perf_counter()
     for m in chain:
         res = asyncio.run(_run(question, mode, m, history))
-        if not (res.error and TRANSIENT.search(res.error)) or m == chain[-1]:
+        if not (res.error and TRANSIENT.search(res.error)):
             break
+        llm.cool_down(m, res.error)
         tried.append((m, res.error[:120]))
+        if m == chain[-1]:
+            break
     if tried:
         res.trace = [{"kind": "fallback", "agent": "engine", "tool": m, "args": "", "ok": False, "ms": None,
                       "detail": f"failed over: {err}"} for m, err in tried] + res.trace

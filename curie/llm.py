@@ -47,3 +47,65 @@ def make_model(name):
         return name
     from google.adk.models import Gemini
     return Gemini(model=name, retry_options=RETRY, client_kwargs=client_kwargs())
+
+
+# ---------------------------------------------------------------- model health and failover order
+# Free-tier quota is counted per model, so spreading load across several models multiplies capacity.
+CANDIDATES = [m.strip() for m in os.getenv(
+    "CURIE_CANDIDATE_MODELS",
+    "gemini-3.1-flash-lite,gemini-3.5-flash-lite,gemini-3.5-flash,gemini-3.6-flash,gemini-3.7-flash,gemini-2.5-flash-lite,gemini-2.5-flash",
+).split(",") if m.strip()]
+HEALTH: dict[str, dict] = {}        # model -> last probe result
+_COOLDOWN: dict[str, float] = {}    # model -> unix time until which it is skipped
+
+
+def classify(err: str) -> str:
+    e = err or ""
+    if "429" in e or "RESOURCE_EXHAUSTED" in e:
+        return "quota"
+    if "503" in e or "UNAVAILABLE" in e or "overloaded" in e or "high demand" in e:
+        return "busy"
+    if "404" in e or "NOT_FOUND" in e or "not found" in e:
+        return "missing"
+    return "error"
+
+
+def probe(model: str) -> dict:
+    """One tiny request, no retries: is this model usable with this key right now?"""
+    import time
+    from google import genai
+    t0 = time.perf_counter()
+    try:
+        genai.Client(**client_kwargs()).models.generate_content(
+            model=model, contents="Reply with OK.", config=types.GenerateContentConfig(max_output_tokens=8))
+        status, detail = "ok", ""
+    except Exception as e:  # noqa: BLE001
+        status, detail = classify(str(e)), str(e)[:140]
+    return {"model": model, "status": status, "ms": round((time.perf_counter() - t0) * 1000), "detail": detail}
+
+
+def probe_all(models: list[str] | None = None) -> list[dict]:
+    from concurrent.futures import ThreadPoolExecutor
+    models = models or CANDIDATES
+    with ThreadPoolExecutor(max_workers=len(models)) as ex:
+        res = list(ex.map(probe, models))
+    HEALTH.update({r["model"]: r for r in res})
+    return res
+
+
+def cool_down(model: str, err: str) -> None:
+    import time
+    kind = classify(err)
+    _COOLDOWN[model] = time.time() + {"quota": 900, "busy": 120, "missing": 86400}.get(kind, 60)
+    HEALTH[model] = {**HEALTH.get(model, {"model": model}), "status": kind, "detail": err[:140]}
+
+
+def is_cooling(model: str) -> bool:
+    import time
+    return _COOLDOWN.get(model, 0) > time.time()
+
+
+def preferred_order() -> list[str]:
+    """Healthy models first (probe order), then unknown, then known-bad; cooling models go last."""
+    rank = {"ok": 0, None: 1, "busy": 2, "error": 3, "quota": 4, "missing": 5}
+    return sorted(CANDIDATES, key=lambda m: (is_cooling(m), rank.get(HEALTH.get(m, {}).get("status"), 1), CANDIDATES.index(m)))
