@@ -1,10 +1,8 @@
 """One place that decides how to reach Gemini.
 
-Two key types work:
-  * Gemini Developer API keys (AI Studio, usually start with "AIza")
-  * Vertex AI express-mode keys (start with "AQ.")
-Set GOOGLE_GENAI_USE_VERTEXAI to force one or the other; otherwise the key's
-prefix decides. Transient 429/5xx errors are retried with backoff.
+Default: the Gemini Developer API (AI Studio keys). Set
+GOOGLE_GENAI_USE_VERTEXAI = "TRUE" to use a Vertex AI express-mode key
+instead. Transient 429/5xx errors are retried with backoff.
 """
 from __future__ import annotations
 
@@ -23,13 +21,11 @@ def use_vertex() -> bool:
     flag = os.getenv("GOOGLE_GENAI_USE_VERTEXAI", "").strip().lower()
     if flag in ("1", "true", "yes"):
         return True
-    if flag in ("0", "false", "no"):
-        return False
-    return api_key().startswith("AQ.")
+    return False  # default: Gemini Developer API (AI Studio keys, including the newer "AQ." format)
 
 
 def backend() -> str:
-    return "Vertex AI (express key)" if use_vertex() else "Gemini Developer API"
+    return "Vertex AI" if use_vertex() else "Gemini Developer API"
 
 
 def client_kwargs() -> dict:
