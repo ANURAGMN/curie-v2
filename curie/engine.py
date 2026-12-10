@@ -1,0 +1,214 @@
+"""Runs one question through Curie and returns a fully instrumented result.
+
+A single ADK plugin (RecorderPlugin) sees every model call and tool call,
+including those inside nested AgentTool runs, so the trace, token usage,
+cost, grounding and citation checks cover the whole multi-agent run.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+import time
+import uuid
+from dataclasses import dataclass, field
+from typing import Any
+
+from google.adk.apps import App
+from google.adk.plugins.base_plugin import BasePlugin
+from google.adk.runners import Runner
+from google.adk.sessions import InMemorySessionService
+from google.genai import types
+
+from .agents import DEFAULT_MODEL, PROMPT_VERSION, build_deep, build_quick
+from .rag import DOC_ID_RE
+
+# Illustrative USD prices per 1M tokens. Set real rates for your model in env vars.
+PRICE_IN = float(os.getenv("CURIE_PRICE_IN_PER_M", "0.30"))
+PRICE_OUT = float(os.getenv("CURIE_PRICE_OUT_PER_M", "2.50"))
+NODATA = re.compile(r"not (in|available|covered|tracked|included|part of)|no data|isn't (in|available|covered|tracked|included)|"
+                    r"doesn't (include|cover|have|track)|don't (have|track|cover)|outside|unavailable|can't|cannot|unable|out of scope", re.I)
+
+
+@dataclass
+class Result:
+    question: str
+    mode: str
+    model: str
+    answer: str = ""
+    plan: str = ""
+    trace: list[dict] = field(default_factory=list)
+    charts: list[dict] = field(default_factory=list)
+    passages: dict[str, dict] = field(default_factory=dict)
+    retrieval_method: str = ""
+    llm_calls: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    latency_ms: int = 0
+    error: str = ""
+    tool_numbers: list[float] = field(default_factory=list)
+    grounding: dict = field(default_factory=dict)
+    citations: dict = field(default_factory=dict)
+    prompt_version: str = PROMPT_VERSION
+
+    @property
+    def cost_usd(self) -> float:
+        return round(self.input_tokens / 1e6 * PRICE_IN + self.output_tokens / 1e6 * PRICE_OUT, 6)
+
+    @property
+    def tools_called(self) -> list[str]:
+        return [t["tool"] for t in self.trace if t["kind"] == "tool"]
+
+    @property
+    def empty(self) -> bool:
+        return len(self.answer.strip()) < 15
+
+    @property
+    def abstained(self) -> bool:
+        return bool(NODATA.search(self.answer))
+
+
+def _numbers(v: Any, out: list[float]) -> None:
+    if isinstance(v, bool):
+        return
+    if isinstance(v, (int, float)):
+        out.append(float(v))
+    elif isinstance(v, dict):
+        for x in v.values():
+            _numbers(x, out)
+    elif isinstance(v, (list, tuple)):
+        for x in v:
+            _numbers(x, out)
+
+
+class RecorderPlugin(BasePlugin):
+    def __init__(self, res: Result):
+        super().__init__(name="curie_recorder")
+        self.res = res
+        self._t: dict[str, float] = {}
+
+    async def before_model_callback(self, *, callback_context, llm_request):
+        self._t["m" + callback_context.agent_name] = time.perf_counter()
+        return None
+
+    async def after_model_callback(self, *, callback_context, llm_response):
+        r = self.res
+        u = llm_response.usage_metadata
+        if llm_response.partial:
+            return None
+        r.llm_calls += 1
+        if u:
+            r.input_tokens += u.prompt_token_count or 0
+            r.output_tokens += (u.candidates_token_count or 0) + (getattr(u, "thoughts_token_count", 0) or 0)
+        t0 = self._t.pop("m" + callback_context.agent_name, None)
+        r.trace.append({"kind": "model", "agent": callback_context.agent_name, "tool": "", "args": "",
+                        "ok": not llm_response.error_code, "ms": round((time.perf_counter() - t0) * 1000) if t0 else None,
+                        "detail": llm_response.error_message or ""})
+        return None
+
+    async def before_tool_callback(self, *, tool, tool_args, tool_context):
+        self._t["t" + tool_context.function_call_id if tool_context.function_call_id else "t" + tool.name] = time.perf_counter()
+        return None
+
+    async def after_tool_callback(self, *, tool, tool_args, tool_context, result):
+        r = self.res
+        key = "t" + (tool_context.function_call_id or tool.name)
+        t0 = self._t.pop(key, None)
+        res = result if isinstance(result, dict) else {"result": result}
+        ok = "error" not in res
+        rows = len(res.get("rows", res.get("passages", res.get("lines", []))) or [])
+        is_agent = tool.name in ("talent_intelligence", "universe", "signals", "braindesk")
+        r.trace.append({"kind": "agent" if is_agent else "tool", "agent": tool_context.agent_name, "tool": tool.name,
+                        "args": json.dumps(tool_args, ensure_ascii=False)[:300], "ok": ok,
+                        "ms": round((time.perf_counter() - t0) * 1000) if t0 else None,
+                        "detail": res.get("error", f"{rows} rows" if rows else "")})
+        if tool.name == "render_chart" and ok:
+            r.charts.append({"title": tool_args.get("title", ""), "labels": tool_args.get("labels", [])[:12],
+                             "values": tool_args.get("values", [])[:12], "unit": tool_args.get("unit", "")})
+        elif tool.name == "search_corpus" and ok:
+            r.retrieval_method = res.get("method", "")
+            for p in res.get("passages", []):
+                r.passages[p["doc_id"]] = p
+        elif not is_agent and ok:
+            _numbers(res, r.tool_numbers)
+        return None
+
+    async def on_tool_error_callback(self, *, tool, tool_args, tool_context, error):
+        self.res.trace.append({"kind": "tool", "agent": tool_context.agent_name, "tool": tool.name,
+                               "args": json.dumps(tool_args)[:300], "ok": False, "ms": None, "detail": str(error)[:200]})
+        return {"error": str(error)[:300]}
+
+
+FIG = re.compile(r"(\$)?(\d[\d,]*(?:\.\d+)?)\s?(k|K|M|mn|%)?(?![\w-])")
+
+
+def figures(text: str) -> list[dict]:
+    """Numbers stated in an answer, with plausible scalings ($1.2M -> 1,200,000). Skips years, small counts and doc ids."""
+    text = DOC_ID_RE.sub(" ", text)
+    out = []
+    for m in FIG.finditer(text):
+        raw = m.group(2)
+        v = float(raw.replace(",", ""))
+        dollar, suf = m.group(1), m.group(3) or ""
+        if not dollar and not suf and 2020 <= v <= 2035:
+            continue
+        if not dollar and not suf and "." not in raw and v <= 12:
+            continue
+        cands = [v] + ([v * 1e3] if suf.lower() == "k" else []) + ([v * 1e6] if suf in ("M", "mn") else [])
+        out.append({"raw": m.group(0).strip(), "cands": cands})
+    return out
+
+
+def near(cands: list[float], d: float) -> bool:
+    return any(abs(x - d) <= max(abs(d) * .03, .5) for x in cands)
+
+
+def check(res: Result) -> None:
+    F = figures(res.answer)
+    miss = [f["raw"] for f in F if not any(near(f["cands"], d) for d in res.tool_numbers)]
+    res.grounding = {"figures": len(F), "grounded": len(F) - len(miss), "unmatched": miss,
+                     "rate": round((len(F) - len(miss)) / len(F), 3) if F else None}
+    cited = sorted(set(DOC_ID_RE.findall(res.answer)))
+    retrieved = set(res.passages)
+    retrieved_bases = {d.split("#")[0] for d in retrieved}
+    fabricated = [c for c in cited if c not in retrieved and c not in retrieved_bases]
+    res.citations = {"cited": cited, "fabricated": fabricated, "retrieved": len(retrieved)}
+
+
+async def _run(question: str, mode: str, model: str, history: list[dict] | None) -> Result:
+    res = Result(question=question, mode=mode, model=model if isinstance(model, str) else getattr(model, "model", "custom"))
+    agent = build_deep(model) if mode == "deep" else build_quick(model)
+    svc = InMemorySessionService()
+    runner = Runner(app=App(name="curie", root_agent=agent, plugins=[RecorderPlugin(res)]), session_service=svc)
+    sid = uuid.uuid4().hex
+    await svc.create_session(app_name="curie", user_id="u", session_id=sid)
+    prompt = question
+    if history and mode == "quick":
+        ctx = "\n".join(f"{h['role'].upper()}: {h['content'][:600]}" for h in history[-4:])
+        prompt = f"Conversation so far (for context only):\n{ctx}\n\nNew question: {question}"
+    msg = types.Content(role="user", parts=[types.Part(text=prompt)])
+    final_by_agent: dict[str, str] = {}
+    t0 = time.perf_counter()
+    try:
+        async for ev in runner.run_async(user_id="u", session_id=sid, new_message=msg):
+            if ev.content and ev.content.parts and not ev.partial:
+                txt = "".join(p.text or "" for p in ev.content.parts if not getattr(p, "thought", False))
+                if txt.strip():
+                    final_by_agent[ev.author] = txt
+            if ev.error_message:
+                res.error = ev.error_message[:300]
+    except Exception as e:  # surface, don't crash the UI
+        res.error = f"{type(e).__name__}: {str(e)[:300]}"
+    res.latency_ms = round((time.perf_counter() - t0) * 1000)
+    if mode == "deep":
+        res.plan = final_by_agent.get("planner", "")
+        res.answer = final_by_agent.get("writer", "")
+    else:
+        res.answer = final_by_agent.get("curie", "")
+    check(res)
+    return res
+
+
+def ask(question: str, mode: str = "quick", model: str = DEFAULT_MODEL, history: list[dict] | None = None) -> Result:
+    return asyncio.run(_run(question, mode, model, history))
