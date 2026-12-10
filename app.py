@@ -164,6 +164,9 @@ with tab_data:
 # ---------------------------------------------------------------- Corpus & retrieval
 with tab_rag:
     st.caption(f"Retrieval: {INDEX.status}. Test the retriever directly; ranks show what each method contributed before fusion.")
+    if INDEX.method == "bm25" and API_KEY and st.button("Rebuild embeddings", help="Retries embedding the corpus, e.g. after a quota limit resets."):
+        load_index.clear()
+        st.rerun()
     c1, c2, c3 = st.columns([3, 1, 1])
     rq = c1.text_input("Search the corpus", "GenAI engineer retention Bengaluru")
     dt = c2.selectbox("Type", ["", "job_posting", "analyst_brief", "methodology"])
