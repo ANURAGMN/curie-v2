@@ -48,8 +48,9 @@ ss.setdefault("used", 0)
 with st.sidebar:
     st.markdown("### Curie v2")
     st.caption("Prototype on **simulated** data: fictional companies, simulated figures.")
-    model = st.selectbox("Model", [DEFAULT_MODEL, "gemini-3.1-flash-lite", "gemini-3.6-flash"], index=0,
-                         help="Any Gemini model id your key can use. Set CURIE_MODEL to change the default.")
+    _models = list(dict.fromkeys([DEFAULT_MODEL, "gemini-3.5-flash", "gemini-3.6-flash", os.getenv("CURIE_MODEL") or DEFAULT_MODEL]))
+    model = st.selectbox("Model", _models, index=0,
+                         help="Flash-Lite is the default: it has the highest free-tier rate limits. Flash models are stronger but hit quota sooner.")
     mode = st.radio("Mode", ["quick", "deep"], format_func={"quick": "Quick answer (1 agent)", "deep": "Deep Research (multi-agent)"}.get)
     st.divider()
     st.markdown("**Status**")
