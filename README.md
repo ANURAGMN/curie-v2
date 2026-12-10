@@ -1,0 +1,59 @@
+# Curie v2: agentic talent intelligence (prototype)
+
+My own version of Draup's Curie: a workforce-intelligence agent that answers hiring, location and skills questions from a talent data graph, shows its work, and measures its own answer quality.
+
+**All data is simulated.** Companies are fictional and every figure, posting and brief is synthetic.
+
+- **Google ADK multi-agent system.** A quick single agent, plus a Deep Research pipeline (planner → researcher → writer). The researcher calls four specialist sub-agents (Talent Intelligence, Universe, Signals, Braindesk) as AgentTools.
+- **Hybrid RAG** over job postings, analyst briefs and methodology notes: BM25 plus Gemini embeddings, fused with reciprocal rank fusion, with citations by `doc_id`.
+- **Built-in quality measurement.** Every answer gets a grounding check (each figure is traced to tool output) and a citation check (no fabricated sources). A 16-case eval suite covers retrieval recall, hallucination traps and out-of-scope refusals.
+- **Production-style telemetry.** Error rate, empty-answer rate, abstain rate, p50/p95 latency, tokens and cost per query, thumbs feedback, and a read-only SQL console over the logs.
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the diagram and design choices.
+
+## Run locally
+
+```bash
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+cp .streamlit/secrets.toml.example .streamlit/secrets.toml   # add your GOOGLE_API_KEY
+streamlit run app.py
+```
+
+Get a free Gemini API key at https://aistudio.google.com/apikey.
+
+## Deploy on Streamlit Community Cloud
+
+1. Go to https://share.streamlit.io and sign in with GitHub.
+2. **Create app** → choose this repo, branch `main`, main file `app.py`.
+3. **Advanced settings** → Python 3.12 → paste your secrets (see `.streamlit/secrets.toml.example`):
+   ```toml
+   GOOGLE_API_KEY = "…"
+   ```
+4. **Deploy.** The first load embeds the corpus once (a few seconds), then caches it.
+
+The deployed app uses your API key for every visitor. `CURIE_MAX_QUERIES` limits questions per browser session. Telemetry lives in a local SQLite file, which resets whenever Streamlit Cloud restarts the app. That's fine for a demo; production would write to a warehouse.
+
+## Tests (no API key needed)
+
+```bash
+pip install pytest && python -m pytest -q tests
+```
+
+A scripted fake model runs the real ADK runner, the nested specialist agents, the recorder plugin, RAG, scoring and telemetry end to end.
+
+## Project layout
+
+```
+app.py              Streamlit UI: Ask, Data graph, Corpus & retrieval, Evals, Telemetry
+curie/data.py       Simulated data graph + synthetic RAG corpus (deterministic seed)
+curie/rag.py        BM25 + Gemini embeddings, RRF fusion, filters, BM25 fallback
+curie/tools.py      ADK function tools
+curie/agents.py     ADK agents: quick agent, deep SequentialAgent with AgentTool specialists
+curie/engine.py     Runner + RecorderPlugin (trace, tokens, cost) + grounding/citation checks
+curie/evals.py      16 eval cases with data-derived expectations and scoring
+curie/telemetry.py  SQLite logging and read-only SQL
+tests/              Offline end-to-end tests with a fake LLM
+```
+
+Cost figures use illustrative token prices. Set `CURIE_PRICE_IN_PER_M` and `CURIE_PRICE_OUT_PER_M` to your model's real rates.
