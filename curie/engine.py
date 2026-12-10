@@ -74,6 +74,8 @@ def _numbers(v: Any, out: list[float]) -> None:
         return
     if isinstance(v, (int, float)):
         out.append(float(v))
+    elif isinstance(v, str):  # figures quoted inside text fields, e.g. "Cut about 600 roles"
+        out.extend(float(n.replace(",", "")) for n in re.findall(r"\d[\d,]*(?:\.\d+)?", v))
     elif isinstance(v, dict):
         for x in v.values():
             _numbers(x, out)

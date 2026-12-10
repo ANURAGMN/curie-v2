@@ -142,7 +142,8 @@ def estimate_hub_cost(location: str, roles: list[str], counts: list[int]) -> dic
         sal += c * s["median_salary_usd"]
         n += c
     rec = round(sal * .15)
-    return {"location": l, "headcount": n, "lines": lines, "salary_cost_usd": sal, "office_cost_usd": n * seat,
+    return {"location": l, "headcount": n, "lines": lines, "office_cost_per_seat_usd": seat, "recruiting_rate_pct": 15,
+            "salary_cost_usd": sal, "office_cost_usd": n * seat,
             "recruiting_cost_usd": rec, "total_first_year_usd": sal + n * seat + rec, "run_rate_per_year_usd": sal + n * seat}
 
 
