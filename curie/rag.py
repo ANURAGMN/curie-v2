@@ -57,9 +57,9 @@ class BM25:
 
 
 class Embedder:
-    def __init__(self, api_key: str | None):
-        from google import genai
-        self.client = genai.Client(api_key=api_key) if api_key else genai.Client()
+    def __init__(self, api_key: str | None = None):
+        from .llm import make_client
+        self.client = make_client()
 
     def embed(self, texts: list[str], task: str) -> np.ndarray:
         from google.genai import types
@@ -88,7 +88,7 @@ class Index:
                 self.status = f"hybrid: BM25 + {EMBED_MODEL} ({EMBED_DIM}-d), RRF fusion"
             except Exception as e:  # degrade, don't die
                 self.embedder, self.dense = None, None
-                self.status = f"bm25 only (embedding failed: {type(e).__name__})"
+                self.status = f"bm25 only (embedding failed: {type(e).__name__}: {str(e)[:160]})"
 
     @property
     def method(self) -> str:

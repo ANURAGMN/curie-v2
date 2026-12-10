@@ -15,6 +15,7 @@ from google.adk.agents import LlmAgent, SequentialAgent
 from google.adk.tools.agent_tool import AgentTool
 
 from .data import COMPANIES, ROLES, SKILLS, LOCATIONS
+from .llm import make_model
 from .tools import (estimate_hub_cost, get_location_profile, get_peer_benchmark, get_signals,
                     get_skill_trends, get_talent_supply, render_chart, search_corpus, ALL_TOOLS)
 
@@ -40,6 +41,7 @@ Rules that always apply:
 
 
 def build_quick(model: str = DEFAULT_MODEL) -> LlmAgent:
+    model = make_model(model)
     return LlmAgent(
         name="curie", model=model,
         description="Curie quick-answer agent.",
@@ -58,6 +60,7 @@ def _specialist(name: str, desc: str, tools: list, model: str) -> LlmAgent:
 
 
 def build_deep(model: str = DEFAULT_MODEL) -> SequentialAgent:
+    model = make_model(model)
     talent = _specialist("talent_intelligence", "Talent supply, salaries, demand growth, skills trends and hub cost estimates.",
                          [get_talent_supply, get_skill_trends, estimate_hub_cost], model)
     universe = _specialist("universe", "Peer company benchmarks and location profiles (seat cost, maturity, peers present).",
