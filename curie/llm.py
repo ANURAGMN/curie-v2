@@ -10,7 +10,7 @@ import os
 
 from google.genai import types
 
-RETRY = types.HttpRetryOptions(attempts=4, initial_delay=2.0, max_delay=20.0, http_status_codes=[408, 429, 500, 502, 503, 504])
+RETRY = types.HttpRetryOptions(attempts=6, initial_delay=2.0, max_delay=30.0, http_status_codes=[408, 429, 500, 502, 503, 504])
 
 
 def api_key() -> str:

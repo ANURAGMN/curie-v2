@@ -20,7 +20,7 @@ from .tools import (estimate_hub_cost, get_location_profile, get_peer_benchmark,
                     get_skill_trends, get_talent_supply, render_chart, search_corpus, ALL_TOOLS)
 
 PROMPT_VERSION = os.getenv("CURIE_PROMPT_VERSION", "v2.0")
-DEFAULT_MODEL = os.getenv("CURIE_MODEL", "gemini-3.5-flash")
+DEFAULT_MODEL = "gemini-3.1-flash-lite"  # highest free-tier rate limits
 
 ENTITIES = (
     "Entities (use exact names). Roles: " + "; ".join(ROLES) + ". Locations: " + "; ".join(l["location"] for l in LOCATIONS)
