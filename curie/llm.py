@@ -10,7 +10,8 @@ import os
 
 from google.genai import types
 
-RETRY = types.HttpRetryOptions(attempts=6, initial_delay=2.0, max_delay=30.0, http_status_codes=[408, 429, 500, 502, 503, 504])
+# A few quick retries per model; persistent overload fails over to the next model (engine.FALLBACK_CHAIN).
+RETRY = types.HttpRetryOptions(attempts=3, initial_delay=2.0, max_delay=8.0, http_status_codes=[408, 429, 500, 502, 503, 504])
 
 
 def api_key() -> str:

@@ -210,5 +210,23 @@ async def _run(question: str, mode: str, model: str, history: list[dict] | None)
     return res
 
 
+FALLBACK_CHAIN = [m.strip() for m in os.getenv("CURIE_FALLBACK_MODELS", "gemini-3.1-flash-lite,gemini-3.5-flash,gemini-3.6-flash").split(",") if m.strip()]
+TRANSIENT = re.compile(r"\b(503|429|500|502|504)\b|UNAVAILABLE|RESOURCE_EXHAUSTED|overloaded|high demand", re.I)
+
+
 def ask(question: str, mode: str = "quick", model: str = DEFAULT_MODEL, history: list[dict] | None = None) -> Result:
-    return asyncio.run(_run(question, mode, model, history))
+    """Run once; if the model stays overloaded or rate-limited after its retries, fail over down the chain."""
+    if not isinstance(model, str):
+        return asyncio.run(_run(question, mode, model, history))
+    chain = [model] + [m for m in FALLBACK_CHAIN if m != model]
+    tried, t0 = [], time.perf_counter()
+    for m in chain:
+        res = asyncio.run(_run(question, mode, m, history))
+        if not (res.error and TRANSIENT.search(res.error)) or m == chain[-1]:
+            break
+        tried.append((m, res.error[:120]))
+    if tried:
+        res.trace = [{"kind": "fallback", "agent": "engine", "tool": m, "args": "", "ok": False, "ms": None,
+                      "detail": f"failed over: {err}"} for m, err in tried] + res.trace
+        res.latency_ms = round((time.perf_counter() - t0) * 1000)
+    return res
