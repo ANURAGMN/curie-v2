@@ -20,6 +20,7 @@ Question
                             (state: findings)                                       │
                          3. writer      → decision brief + render_chart             │
                                                                                     ▼
+Model failover ─► 503/429 after quick retries → next model in the chain (Flash-Lite → 3.5 Flash → 3.6 Flash)
 RecorderPlugin (ADK plugin, sees nested runs) ─► trace · tokens · cost · latency
 Checks ─► grounding (every figure vs tool outputs) · citations (no fabricated doc ids)
 SQLite ─► queries · tool_calls · eval_results ─► Telemetry tab + SQL console
@@ -29,8 +30,10 @@ SQLite ─► queries · tool_calls · eval_results ─► Telemetry tab + SQL c
 
 **Why two modes.** Quick mode is a single agent with direct tools: one or two model round trips, low cost. Deep Research splits planning, evidence gathering and writing across agents, and uses specialists so each sees only its own tools. It costs more and takes longer, and the Telemetry tab shows exactly how much.
 
+**Reliability.** Each model gets a few quick retries on transient errors (429, 5xx). If it stays overloaded or out of quota, the engine re-runs the question on the next model in the chain and records the failover in the trace and telemetry, so a busy model costs latency instead of an empty answer. Testing on the free tier showed why this matters: Flash-Lite returned 503s for a whole run, and 3.5 Flash hit its daily quota after about 20 calls.
+
 **Quality checks on every answer**
-- *Grounding:* every number in the answer must match a value a data tool returned (±3%, with $1.2M-style scaling). Unmatched numbers are listed.
+- *Grounding:* every number in the answer must match a value a data tool returned (±3%, with $1.2M-style scaling), including numbers quoted inside text fields such as signal descriptions. Unmatched numbers are listed.
 - *Citations:* every `[doc_id]` cited must have been retrieved in this run.
 - *Behaviour:* the eval suite also checks that untracked cities and metrics produce "not in the data", and that requests to rank individuals are declined.
 

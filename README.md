@@ -8,6 +8,9 @@ My own version of Draup's Curie: a workforce-intelligence agent that answers hir
 - **Hybrid RAG** over job postings, analyst briefs and methodology notes: BM25 plus Gemini embeddings, fused with reciprocal rank fusion, with citations by `doc_id`.
 - **Built-in quality measurement.** Every answer gets a grounding check (each figure is traced to tool output) and a citation check (no fabricated sources). A 16-case eval suite covers retrieval recall, hallucination traps and out-of-scope refusals.
 - **Production-style telemetry.** Error rate, empty-answer rate, abstain rate, p50/p95 latency, tokens and cost per query, thumbs feedback, and a read-only SQL console over the logs.
+- **Resilience.** Quick retries on transient errors, then automatic failover down a model chain (Flash-Lite → 3.5 Flash → 3.6 Flash), recorded in the trace. Retrieval falls back to BM25 if embeddings are unavailable, with a **Rebuild embeddings** button.
+
+**Live demo:** https://curie-v2-anuragmn.streamlit.app
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the diagram and design choices.
 
@@ -28,9 +31,13 @@ Get a free Gemini API key at https://aistudio.google.com/apikey.
 2. **Create app** → choose this repo, branch `main`, main file `app.py`.
 3. **Advanced settings** → Python 3.12 → paste your secrets (see `.streamlit/secrets.toml.example`):
    ```toml
-   GOOGLE_API_KEY = "…"
+   GOOGLE_API_KEY = "…"            # Gemini Developer API key (AI Studio)
+   # GOOGLE_GENAI_USE_VERTEXAI = "TRUE"   # only for a Vertex AI express-mode key
+   # CURIE_FALLBACK_MODELS = "gemini-3.1-flash-lite,gemini-3.5-flash,gemini-3.6-flash"
    ```
 4. **Deploy.** The first load embeds the corpus once (a few seconds), then caches it.
+
+The default model is **gemini-3.1-flash-lite** (highest free-tier rate limits); pick another in the sidebar. On the free tier, a full eval run can exhaust the daily quota, so enable billing on the AI Studio project for reliable runs (a full run costs well under $0.10).
 
 The deployed app uses your API key for every visitor. `CURIE_MAX_QUERIES` limits questions per browser session. Telemetry lives in a local SQLite file, which resets whenever Streamlit Cloud restarts the app. That's fine for a demo; production would write to a warehouse.
 
@@ -40,7 +47,7 @@ The deployed app uses your API key for every visitor. `CURIE_MAX_QUERIES` limits
 pip install pytest && python -m pytest -q tests
 ```
 
-A scripted fake model runs the real ADK runner, the nested specialist agents, the recorder plugin, RAG, scoring and telemetry end to end.
+Seven tests. A scripted fake model runs the real ADK runner, the nested specialist agents, the recorder plugin, RAG, scoring and telemetry end to end; another test covers model failover on a 503.
 
 ## Project layout
 
@@ -48,9 +55,10 @@ A scripted fake model runs the real ADK runner, the nested specialist agents, th
 app.py              Streamlit UI: Ask, Data graph, Corpus & retrieval, Evals, Telemetry
 curie/data.py       Simulated data graph + synthetic RAG corpus (deterministic seed)
 curie/rag.py        BM25 + Gemini embeddings, RRF fusion, filters, BM25 fallback
+curie/llm.py        Gemini client config: backend choice, retry policy
 curie/tools.py      ADK function tools
 curie/agents.py     ADK agents: quick agent, deep SequentialAgent with AgentTool specialists
-curie/engine.py     Runner + RecorderPlugin (trace, tokens, cost) + grounding/citation checks
+curie/engine.py     Runner + RecorderPlugin (trace, tokens, cost), grounding/citation checks, model failover
 curie/evals.py      16 eval cases with data-derived expectations and scoring
 curie/telemetry.py  SQLite logging and read-only SQL
 tests/              Offline end-to-end tests with a fake LLM
