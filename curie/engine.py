@@ -132,6 +132,7 @@ class RecorderPlugin(BasePlugin):
             r.retrieval_method = res.get("method", "")
             for p in res.get("passages", []):
                 r.passages[p["doc_id"]] = p
+            _numbers(res.get("passages", []), r.tool_numbers)  # salary bands etc. quoted from postings
         elif not is_agent and ok:
             _numbers(res, r.tool_numbers)
         return None
