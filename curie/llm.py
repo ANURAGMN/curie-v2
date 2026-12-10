@@ -76,7 +76,8 @@ def probe(model: str) -> dict:
     from google import genai
     t0 = time.perf_counter()
     try:
-        genai.Client(**client_kwargs()).models.generate_content(
+        client = genai.Client(**client_kwargs())  # keep a reference: an unreferenced client closes itself
+        client.models.generate_content(
             model=model, contents="Reply with OK.", config=types.GenerateContentConfig(max_output_tokens=8))
         status, detail = "ok", ""
     except Exception as e:  # noqa: BLE001
