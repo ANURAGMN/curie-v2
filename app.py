@@ -25,6 +25,7 @@ from curie import telemetry  # noqa: E402
 from curie.agents import DEFAULT_MODEL, PROMPT_VERSION  # noqa: E402
 from curie.data import COMPANIES, CORPUS_SUMMARY, DOCS, ROLES, SIGNALS, SKILLS, SUPPLY, public_locations  # noqa: E402
 from curie.engine import PRICE_IN, PRICE_OUT, ask  # noqa: E402
+from curie import llm  # noqa: E402
 from curie.llm import backend  # noqa: E402
 from curie.evals import CASES, expected, score  # noqa: E402
 from curie.rag import Index, set_index  # noqa: E402
@@ -38,6 +39,11 @@ def load_index() -> Index:
     return Index(API_KEY or None)
 
 
+@st.cache_data(ttl=600, show_spinner="Checking which Gemini models have quota left…")
+def model_health() -> list[dict]:
+    return llm.probe_all()
+
+
 INDEX = load_index()
 set_index(INDEX)
 ss = st.session_state
@@ -48,9 +54,19 @@ ss.setdefault("used", 0)
 with st.sidebar:
     st.markdown("### Curie v2")
     st.caption("Prototype on **simulated** data: fictional companies, simulated figures.")
-    _models = list(dict.fromkeys([DEFAULT_MODEL, "gemini-3.5-flash", "gemini-3.6-flash", os.getenv("CURIE_MODEL") or DEFAULT_MODEL]))
+    if API_KEY:
+        health = model_health()
+        llm.HEALTH.update({h["model"]: h for h in health})
+    _models = llm.preferred_order()
     model = st.selectbox("Model", _models, index=0,
-                         help="Flash-Lite is the default: it has the highest free-tier rate limits. Flash models are stronger but hit quota sooner.")
+                         help="Ordered by live health: models with free-tier quota left come first. If one fails, Curie fails over to the next.")
+    if API_KEY:
+        with st.expander("Model health"):
+            st.dataframe(pd.DataFrame([llm.HEALTH.get(m, {"model": m, "status": "unknown"}) for m in _models])[["model", "status"]],
+                         hide_index=True, width="stretch")
+            if st.button("Re-check models", width="stretch"):
+                model_health.clear()
+                st.rerun()
     mode = st.radio("Mode", ["quick", "deep"], format_func={"quick": "Quick answer (1 agent)", "deep": "Deep Research (multi-agent)"}.get)
     st.divider()
     st.markdown("**Status**")
