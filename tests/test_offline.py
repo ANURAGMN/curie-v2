@@ -143,3 +143,27 @@ if __name__ == "__main__":
         if name.startswith("test_"):
             fn()
             print("PASS", name)
+
+
+def test_model_failover_on_overload():
+    import curie.engine as eng
+    calls = []
+
+    async def fake_run(q, mode, model, history):
+        calls.append(model)
+        r = eng.Result(question=q, mode=mode, model=model)
+        if model == "gemini-3.1-flash-lite":
+            r.error = "ServerError: 503 UNAVAILABLE. high demand"
+        else:
+            r.answer = "Recovered on the fallback model."
+        return r
+
+    real = eng._run
+    eng._run = fake_run
+    try:
+        r = eng.ask("q", "quick", "gemini-3.1-flash-lite")
+    finally:
+        eng._run = real
+    assert calls == ["gemini-3.1-flash-lite", "gemini-3.5-flash"], calls
+    assert r.model == "gemini-3.5-flash" and not r.error
+    assert r.trace[0]["kind"] == "fallback" and "503" in r.trace[0]["detail"]
