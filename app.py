@@ -14,18 +14,18 @@ import streamlit as st
 st.set_page_config(page_title="Curie v2 · talent intelligence prototype", page_icon="◆", layout="wide")
 
 # ---- secrets -> env before importing ADK (owner's key only; never accept viewer keys into a shared process)
-for k in ("GOOGLE_API_KEY", "CURIE_MODEL", "CURIE_EMBED_MODEL", "CURIE_PRICE_IN_PER_M", "CURIE_PRICE_OUT_PER_M", "CURIE_MAX_QUERIES"):
+for k in ("GOOGLE_API_KEY", "GOOGLE_GENAI_USE_VERTEXAI", "CURIE_MODEL", "CURIE_EMBED_MODEL", "CURIE_PRICE_IN_PER_M", "CURIE_PRICE_OUT_PER_M", "CURIE_MAX_QUERIES"):
     try:
         if k in st.secrets and not os.getenv(k):
             os.environ[k] = str(st.secrets[k])
     except Exception:
         pass
-os.environ.setdefault("GOOGLE_GENAI_USE_VERTEXAI", "FALSE")
 
 from curie import telemetry  # noqa: E402
 from curie.agents import DEFAULT_MODEL, PROMPT_VERSION  # noqa: E402
 from curie.data import COMPANIES, CORPUS_SUMMARY, DOCS, ROLES, SIGNALS, SKILLS, SUPPLY, public_locations  # noqa: E402
 from curie.engine import PRICE_IN, PRICE_OUT, ask  # noqa: E402
+from curie.llm import backend  # noqa: E402
 from curie.evals import CASES, expected, score  # noqa: E402
 from curie.rag import Index, set_index  # noqa: E402
 
@@ -53,7 +53,7 @@ with st.sidebar:
     mode = st.radio("Mode", ["quick", "deep"], format_func={"quick": "Quick answer (1 agent)", "deep": "Deep Research (multi-agent)"}.get)
     st.divider()
     st.markdown("**Status**")
-    st.caption(("Gemini key: set" if API_KEY else "Gemini key: **missing**. Add GOOGLE_API_KEY in app secrets.")
+    st.caption(("Gemini key: set · " + backend() if API_KEY else "Gemini key: **missing**. Add GOOGLE_API_KEY in app secrets.")
                + f"  \nRetrieval: {INDEX.status}  \nCorpus: {CORPUS_SUMMARY['job_postings']} job postings, "
                f"{CORPUS_SUMMARY['brief_passages']} brief passages, {CORPUS_SUMMARY['methodology_notes']} methodology notes  \n"
                f"Prompt version: {PROMPT_VERSION}  \nCost rates (illustrative): ${PRICE_IN}/M in, ${PRICE_OUT}/M out  \n"
