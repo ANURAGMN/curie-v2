@@ -208,3 +208,18 @@ def test_graph_patterns():
     assert any(r["competitor"] == "Meridian AI" for r in kg.q_competitors("Transitly"))
     assert kg.q_reskill("Data Scientist", "Product Manager")[0]["skill_to_learn"] == "Agentic AI"
     assert len(kg.communities()) >= 3
+
+
+def test_graph_needs_no_scipy(monkeypatch):
+    import builtins
+    real = builtins.__import__
+
+    def guard(name, *a, **k):
+        if name == "scipy" or name.startswith("scipy."):
+            raise ModuleNotFoundError("scipy is not installed on Streamlit Cloud")
+        return real(name, *a, **k)
+
+    monkeypatch.setattr(builtins, "__import__", guard)
+    from curie import graph as kg
+    ctx = kg.retrieve("Which companies compete with Transitly for GenAI engineers in Bengaluru?")
+    assert ctx["facts"] and len(kg.communities()) >= 3
