@@ -49,6 +49,19 @@ def log_query(res, qid: str, source: str = "chat") -> None:
             (qid, i, t["kind"], t["agent"], t["tool"], t["args"], int(t["ok"]), t["ms"], t["detail"]) for i, t in enumerate(res.trace)])
 
 
+def log_graph(qid: str, question: str, ctx: dict, out: dict, source: str = "graphrag") -> None:
+    """GraphRAG queries land in the same table (mode = 'graphrag'), so the Telemetry tab can compare them with RAG."""
+    g, c = out.get("grounding", {}), out.get("citations", {})
+    with conn() as db:
+        db.execute("INSERT OR REPLACE INTO queries VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (
+            qid, time.strftime("%Y-%m-%d %H:%M:%S"), source, "graphrag", out.get("model"), "graph-v1", question, out.get("answer", ""),
+            ctx.get("ms", 0) + out.get("ms", 0), 1 + len(out.get("fallbacks", [])), out.get("tokens_in", 0), out.get("tokens_out", 0),
+            out.get("cost_usd", 0.0), 0, 0, "graphrag", "graph", len(ctx.get("facts", [])), c.get("cited", 0),
+            len(c.get("invalid", [])), g.get("figures", 0), g.get("grounded", 0),
+            round(g["grounded"] / g["figures"], 3) if g.get("figures") else None,
+            int(not out.get("answer")), 0, None if out.get("model") else "no model available", None))
+
+
 def feedback(qid: str, value: int) -> None:
     with conn() as c:
         c.execute("UPDATE queries SET feedback=? WHERE id=?", (value, qid))
