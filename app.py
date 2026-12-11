@@ -80,7 +80,11 @@ with st.sidebar:
         ss.msgs = []
         st.rerun()
 
-tab_ask, tab_data, tab_rag, tab_graph, tab_eval, tab_tel, tab_about = st.tabs(["Ask Curie", "Data graph", "Corpus & retrieval", "GraphRAG", "Evals", "Telemetry", "How it works"])
+tab_start, tab_ask, tab_data, tab_rag, tab_graph, tab_eval, tab_tel, tab_about = st.tabs(
+    ["Start here", "Ask Curie", "Data graph", "Corpus & retrieval", "GraphRAG", "Evals", "Telemetry", "How it works"])
+
+with tab_start:
+    st.markdown(open("GUIDE.md", encoding="utf-8").read() if os.path.exists("GUIDE.md") else "See README.md")
 
 
 def run_and_log(q: str, md: str, source: str, history=None):

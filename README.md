@@ -11,7 +11,7 @@ My own version of Draup's Curie: a workforce-intelligence agent that answers hir
 - **Production-style telemetry.** Error rate, empty-answer rate, abstain rate, p50/p95 latency, tokens and cost per query, thumbs feedback, and a read-only SQL console over the logs.
 - **Resilience.** Quick retries on transient errors, then automatic failover down a model chain (Flash-Lite → 3.5 Flash → 3.6 Flash), recorded in the trace. Retrieval falls back to BM25 if embeddings are unavailable, with a **Rebuild embeddings** button.
 
-**Live demo:** https://curie-v2-anuragmn.streamlit.app
+**Live demo:** https://curie-v2-anuragmn.streamlit.app (the **Start here** tab is a 5-minute tour; same text in [GUIDE.md](GUIDE.md))
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the diagram and design choices.
 
@@ -48,12 +48,13 @@ The deployed app uses your API key for every visitor. `CURIE_MAX_QUERIES` limits
 pip install pytest && python -m pytest -q tests
 ```
 
-Nine tests. A scripted fake model runs the real ADK runner, the nested specialist agents, the recorder plugin, RAG, scoring and telemetry end to end; another test covers model failover on a 503; two more cover GraphRAG multi-hop retrieval, failover, grounding and the pattern queries.
+Ten tests. A scripted fake model runs the real ADK runner, the nested specialist agents, the recorder plugin, RAG, scoring and telemetry end to end; another test covers model failover on a 503; two more cover GraphRAG multi-hop retrieval, failover, grounding and the pattern queries.
 
 ## Project layout
 
 ```
-app.py              Streamlit UI: Ask, Data graph, Corpus & retrieval, GraphRAG, Evals, Telemetry
+app.py              Streamlit UI: Start here, Ask, Data graph, Corpus & retrieval, GraphRAG, Evals, Telemetry
+GUIDE.md            Reviewer tour shown in the Start here tab
 curie/data.py       Simulated data graph + synthetic RAG corpus (deterministic seed)
 curie/rag.py        BM25 + Gemini embeddings, RRF fusion, filters, BM25 fallback
 curie/llm.py        Gemini client config: backend choice, retry policy
