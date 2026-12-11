@@ -67,7 +67,12 @@ def classify(err: str) -> str:
         return "busy"
     if "404" in e or "NOT_FOUND" in e or "not found" in e:
         return "missing"
+    if "timed out" in e.lower() or "timeout" in e.lower():
+        return "slow"
     return "error"
+
+
+PROBE_TIMEOUT_MS = 8000
 
 
 def probe(model: str) -> dict:
@@ -76,7 +81,9 @@ def probe(model: str) -> dict:
     from google import genai
     t0 = time.perf_counter()
     try:
-        client = genai.Client(**client_kwargs())  # keep a reference: an unreferenced client closes itself
+        # keep a reference (an unreferenced client closes itself); hard 8 s timeout, one attempt
+        client = genai.Client(**client_kwargs(), http_options=types.HttpOptions(
+            timeout=PROBE_TIMEOUT_MS, retry_options=types.HttpRetryOptions(attempts=1)))
         client.models.generate_content(
             model=model, contents="Reply with OK.", config=types.GenerateContentConfig(max_output_tokens=8))
         status, detail = "ok", ""
@@ -85,11 +92,16 @@ def probe(model: str) -> dict:
     return {"model": model, "status": status, "ms": round((time.perf_counter() - t0) * 1000), "detail": detail}
 
 
-def probe_all(models: list[str] | None = None) -> list[dict]:
-    from concurrent.futures import ThreadPoolExecutor
+def probe_all(models: list[str] | None = None, deadline_s: float = 10.0) -> list[dict]:
+    """Probe all models in parallel; anything not back within the deadline is marked 'slow' (the page never waits longer)."""
+    from concurrent.futures import ThreadPoolExecutor, wait
     models = models or CANDIDATES
-    with ThreadPoolExecutor(max_workers=len(models)) as ex:
-        res = list(ex.map(probe, models))
+    ex = ThreadPoolExecutor(max_workers=len(models))
+    futs = {ex.submit(probe, m): m for m in models}
+    done, _ = wait(futs, timeout=deadline_s)
+    ex.shutdown(wait=False, cancel_futures=True)
+    res = [f.result() if f in done else {"model": m, "status": "slow", "ms": None, "detail": "no reply within the deadline"}
+           for f, m in futs.items()]
     HEALTH.update({r["model"]: r for r in res})
     return res
 
@@ -97,7 +109,7 @@ def probe_all(models: list[str] | None = None) -> list[dict]:
 def cool_down(model: str, err: str) -> None:
     import time
     kind = classify(err)
-    _COOLDOWN[model] = time.time() + {"quota": 900, "busy": 120, "missing": 86400}.get(kind, 60)
+    _COOLDOWN[model] = time.time() + {"quota": 900, "busy": 120, "slow": 120, "missing": 86400}.get(kind, 60)
     HEALTH[model] = {**HEALTH.get(model, {"model": model}), "status": kind, "detail": err[:140]}
 
 
@@ -108,5 +120,5 @@ def is_cooling(model: str) -> bool:
 
 def preferred_order() -> list[str]:
     """Healthy models first (probe order), then unknown, then known-bad; cooling models go last."""
-    rank = {"ok": 0, None: 1, "busy": 2, "error": 3, "quota": 4, "missing": 5}
+    rank = {"ok": 0, None: 1, "slow": 2, "busy": 2, "error": 3, "quota": 4, "missing": 5}
     return sorted(CANDIDATES, key=lambda m: (is_cooling(m), rank.get(HEALTH.get(m, {}).get("status"), 1), CANDIDATES.index(m)))
