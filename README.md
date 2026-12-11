@@ -48,7 +48,7 @@ The deployed app uses your API key for every visitor. `CURIE_MAX_QUERIES` limits
 pip install pytest && python -m pytest -q tests
 ```
 
-Ten tests. A scripted fake model runs the real ADK runner, the nested specialist agents, the recorder plugin, RAG, scoring and telemetry end to end; another test covers model failover on a 503; two more cover GraphRAG multi-hop retrieval, failover, grounding and the pattern queries.
+Eleven tests. A scripted fake model runs the real ADK runner, the nested specialist agents, the recorder plugin, RAG, scoring and telemetry end to end; another test covers model failover on a 503; two more cover GraphRAG multi-hop retrieval, failover, grounding and the pattern queries.
 
 ## Project layout
 
