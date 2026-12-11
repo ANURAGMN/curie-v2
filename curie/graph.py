@@ -188,12 +188,36 @@ COVERAGE = ("Coverage: the graph tracks only these locations: " + ", ".join(l["l
 
 
 # ---------------------------------------------------------------- retrieval
+_NBR = {n: list(UG.neighbors(n)) for n in UG.nodes}
+
+
+def ppr(seeds: list[str], alpha: float = 0.85, iters: int = 60, tol: float = 1e-9) -> dict[str, float]:
+    """Personalized PageRank by power iteration (pure Python: no scipy needed on the host)."""
+    p = {n: 1.0 / len(seeds) for n in seeds}
+    r = dict(p)
+    for _ in range(iters):
+        nxt = {n: (1 - alpha) * w for n, w in p.items()}
+        for n, w in r.items():
+            nb = _NBR[n]
+            if not nb:  # dangling: teleport back to the seeds
+                for s in p:
+                    nxt[s] = nxt.get(s, 0) + alpha * w * p[s]
+                continue
+            share = alpha * w / len(nb)
+            for m in nb:
+                nxt[m] = nxt.get(m, 0) + share
+        if sum(abs(nxt.get(n, 0) - r.get(n, 0)) for n in set(nxt) | set(r)) < tol:
+            r = nxt
+            break
+        r = nxt
+    return r
+
 def retrieve(question: str, max_nodes: int = 30, max_facts: int = 60) -> dict:
     t0 = time.perf_counter()
     seeds = link(question)
     if not seeds:
         return {"seeds": [], "bridges": [], "nodes": [], "facts": [], "paths": [], "ms": round((time.perf_counter() - t0) * 1000)}
-    pr = nx.pagerank(UG, alpha=0.85, personalization={n: 1.0 for n in seeds}, max_iter=200)
+    pr = ppr(seeds)
     # Postings and signals are many and individually small: let them in only when next to two or more seeds.
     keep = set(seeds)
     bridge: set[str] = set()
