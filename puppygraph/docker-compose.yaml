@@ -1,0 +1,29 @@
+# Local only. Change both passwords before running on a machine others can reach
+# (and update puppygraph/schema.json's jdbc password to match).
+services:
+  postgres:
+    image: postgres:16
+    container_name: curie-postgres
+    environment:
+      - POSTGRES_PASSWORD=postgres123
+    volumes:
+      - ./init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    ports:
+      - "5432:5432"
+    networks: [curie-graph]
+  puppygraph:
+    image: puppygraph/puppygraph:latest
+    pull_policy: always
+    container_name: curie-puppygraph
+    environment:
+      - PUPPYGRAPH_USERNAME=puppygraph
+      - PUPPYGRAPH_PASSWORD=puppygraph123
+    ports:
+      - "8081:8081"   # web UI and schema API
+      - "8182:8182"   # Gremlin
+      - "7687:7687"   # openCypher over Bolt
+    depends_on: [postgres]
+    networks: [curie-graph]
+networks:
+  curie-graph:
+    name: curie-graph

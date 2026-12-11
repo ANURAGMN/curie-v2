@@ -1,0 +1,1102 @@
+{
+  "catalog": [
+    {
+      "name": "curie_pg",
+      "type": "postgresql",
+      "jdbc": {
+        "username": "postgres",
+        "password": "postgres123",
+        "jdbcUri": "jdbc:postgresql://postgres:5432/postgres"
+      }
+    }
+  ],
+  "node": [
+    {
+      "label": "Location",
+      "dataSourceGroup": {
+        "externalDataSource": {
+          "enabled": true,
+          "catalog": "curie_pg",
+          "schema": "public",
+          "table": "node_location",
+          "mappedField": [
+            {
+              "sourceFieldName": "id",
+              "targetFieldName": "id"
+            },
+            {
+              "sourceFieldName": "country",
+              "targetFieldName": "country"
+            },
+            {
+              "sourceFieldName": "ecosystem_maturity",
+              "targetFieldName": "ecosystem_maturity"
+            },
+            {
+              "sourceFieldName": "name",
+              "targetFieldName": "name"
+            },
+            {
+              "sourceFieldName": "office_cost_per_seat_usd",
+              "targetFieldName": "office_cost_per_seat_usd"
+            }
+          ]
+        }
+      },
+      "id": [
+        {
+          "name": "id",
+          "type": "STRING"
+        }
+      ],
+      "attribute": [
+        {
+          "name": "country",
+          "type": "STRING"
+        },
+        {
+          "name": "ecosystem_maturity",
+          "type": "INT"
+        },
+        {
+          "name": "name",
+          "type": "STRING"
+        },
+        {
+          "name": "office_cost_per_seat_usd",
+          "type": "INT"
+        }
+      ]
+    },
+    {
+      "label": "Role",
+      "dataSourceGroup": {
+        "externalDataSource": {
+          "enabled": true,
+          "catalog": "curie_pg",
+          "schema": "public",
+          "table": "node_role",
+          "mappedField": [
+            {
+              "sourceFieldName": "id",
+              "targetFieldName": "id"
+            },
+            {
+              "sourceFieldName": "name",
+              "targetFieldName": "name"
+            }
+          ]
+        }
+      },
+      "id": [
+        {
+          "name": "id",
+          "type": "STRING"
+        }
+      ],
+      "attribute": [
+        {
+          "name": "name",
+          "type": "STRING"
+        }
+      ]
+    },
+    {
+      "label": "Skill",
+      "dataSourceGroup": {
+        "externalDataSource": {
+          "enabled": true,
+          "catalog": "curie_pg",
+          "schema": "public",
+          "table": "node_skill",
+          "mappedField": [
+            {
+              "sourceFieldName": "id",
+              "targetFieldName": "id"
+            },
+            {
+              "sourceFieldName": "category",
+              "targetFieldName": "category"
+            },
+            {
+              "sourceFieldName": "demand_growth_pct",
+              "targetFieldName": "demand_growth_pct"
+            },
+            {
+              "sourceFieldName": "name",
+              "targetFieldName": "name"
+            },
+            {
+              "sourceFieldName": "supply_gap_index",
+              "targetFieldName": "supply_gap_index"
+            }
+          ]
+        }
+      },
+      "id": [
+        {
+          "name": "id",
+          "type": "STRING"
+        }
+      ],
+      "attribute": [
+        {
+          "name": "category",
+          "type": "STRING"
+        },
+        {
+          "name": "demand_growth_pct",
+          "type": "INT"
+        },
+        {
+          "name": "name",
+          "type": "STRING"
+        },
+        {
+          "name": "supply_gap_index",
+          "type": "INT"
+        }
+      ]
+    },
+    {
+      "label": "Company",
+      "dataSourceGroup": {
+        "externalDataSource": {
+          "enabled": true,
+          "catalog": "curie_pg",
+          "schema": "public",
+          "table": "node_company",
+          "mappedField": [
+            {
+              "sourceFieldName": "id",
+              "targetFieldName": "id"
+            },
+            {
+              "sourceFieldName": "ai_talent_share_pct",
+              "targetFieldName": "ai_talent_share_pct"
+            },
+            {
+              "sourceFieldName": "attrition_pct",
+              "targetFieldName": "attrition_pct"
+            },
+            {
+              "sourceFieldName": "headcount",
+              "targetFieldName": "headcount"
+            },
+            {
+              "sourceFieldName": "headcount_yoy_pct",
+              "targetFieldName": "headcount_yoy_pct"
+            },
+            {
+              "sourceFieldName": "name",
+              "targetFieldName": "name"
+            },
+            {
+              "sourceFieldName": "open_roles",
+              "targetFieldName": "open_roles"
+            },
+            {
+              "sourceFieldName": "sector",
+              "targetFieldName": "sector"
+            }
+          ]
+        }
+      },
+      "id": [
+        {
+          "name": "id",
+          "type": "STRING"
+        }
+      ],
+      "attribute": [
+        {
+          "name": "ai_talent_share_pct",
+          "type": "INT"
+        },
+        {
+          "name": "attrition_pct",
+          "type": "INT"
+        },
+        {
+          "name": "headcount",
+          "type": "INT"
+        },
+        {
+          "name": "headcount_yoy_pct",
+          "type": "INT"
+        },
+        {
+          "name": "name",
+          "type": "STRING"
+        },
+        {
+          "name": "open_roles",
+          "type": "INT"
+        },
+        {
+          "name": "sector",
+          "type": "STRING"
+        }
+      ]
+    },
+    {
+      "label": "Signal",
+      "dataSourceGroup": {
+        "externalDataSource": {
+          "enabled": true,
+          "catalog": "curie_pg",
+          "schema": "public",
+          "table": "node_signal",
+          "mappedField": [
+            {
+              "sourceFieldName": "id",
+              "targetFieldName": "id"
+            },
+            {
+              "sourceFieldName": "date",
+              "targetFieldName": "date"
+            },
+            {
+              "sourceFieldName": "kind",
+              "targetFieldName": "kind"
+            },
+            {
+              "sourceFieldName": "name",
+              "targetFieldName": "name"
+            },
+            {
+              "sourceFieldName": "text",
+              "targetFieldName": "text"
+            }
+          ]
+        }
+      },
+      "id": [
+        {
+          "name": "id",
+          "type": "STRING"
+        }
+      ],
+      "attribute": [
+        {
+          "name": "date",
+          "type": "STRING"
+        },
+        {
+          "name": "kind",
+          "type": "STRING"
+        },
+        {
+          "name": "name",
+          "type": "STRING"
+        },
+        {
+          "name": "text",
+          "type": "STRING"
+        }
+      ]
+    },
+    {
+      "label": "Posting",
+      "dataSourceGroup": {
+        "externalDataSource": {
+          "enabled": true,
+          "catalog": "curie_pg",
+          "schema": "public",
+          "table": "node_posting",
+          "mappedField": [
+            {
+              "sourceFieldName": "id",
+              "targetFieldName": "id"
+            },
+            {
+              "sourceFieldName": "date",
+              "targetFieldName": "date"
+            },
+            {
+              "sourceFieldName": "name",
+              "targetFieldName": "name"
+            },
+            {
+              "sourceFieldName": "salary_high_usd",
+              "targetFieldName": "salary_high_usd"
+            },
+            {
+              "sourceFieldName": "salary_low_usd",
+              "targetFieldName": "salary_low_usd"
+            },
+            {
+              "sourceFieldName": "title",
+              "targetFieldName": "title"
+            }
+          ]
+        }
+      },
+      "id": [
+        {
+          "name": "id",
+          "type": "STRING"
+        }
+      ],
+      "attribute": [
+        {
+          "name": "date",
+          "type": "STRING"
+        },
+        {
+          "name": "name",
+          "type": "STRING"
+        },
+        {
+          "name": "salary_high_usd",
+          "type": "INT"
+        },
+        {
+          "name": "salary_low_usd",
+          "type": "INT"
+        },
+        {
+          "name": "title",
+          "type": "STRING"
+        }
+      ]
+    },
+    {
+      "label": "Brief",
+      "dataSourceGroup": {
+        "externalDataSource": {
+          "enabled": true,
+          "catalog": "curie_pg",
+          "schema": "public",
+          "table": "node_brief",
+          "mappedField": [
+            {
+              "sourceFieldName": "id",
+              "targetFieldName": "id"
+            },
+            {
+              "sourceFieldName": "date",
+              "targetFieldName": "date"
+            },
+            {
+              "sourceFieldName": "name",
+              "targetFieldName": "name"
+            },
+            {
+              "sourceFieldName": "summary",
+              "targetFieldName": "summary"
+            },
+            {
+              "sourceFieldName": "title",
+              "targetFieldName": "title"
+            }
+          ]
+        }
+      },
+      "id": [
+        {
+          "name": "id",
+          "type": "STRING"
+        }
+      ],
+      "attribute": [
+        {
+          "name": "date",
+          "type": "STRING"
+        },
+        {
+          "name": "name",
+          "type": "STRING"
+        },
+        {
+          "name": "summary",
+          "type": "STRING"
+        },
+        {
+          "name": "title",
+          "type": "STRING"
+        }
+      ]
+    }
+  ],
+  "edge": [
+    {
+      "label": "NEEDS",
+      "fromNodeLabel": "Role",
+      "toNodeLabel": "Skill",
+      "dataSourceGroup": {
+        "externalDataSource": {
+          "enabled": true,
+          "catalog": "curie_pg",
+          "schema": "public",
+          "table": "edge_needs",
+          "mappedField": [
+            {
+              "sourceFieldName": "id",
+              "targetFieldName": "id"
+            },
+            {
+              "sourceFieldName": "from_id",
+              "targetFieldName": "from_id"
+            },
+            {
+              "sourceFieldName": "to_id",
+              "targetFieldName": "to_id"
+            },
+            {
+              "sourceFieldName": "src",
+              "targetFieldName": "src"
+            }
+          ]
+        }
+      },
+      "id": [
+        {
+          "name": "id",
+          "type": "STRING"
+        }
+      ],
+      "fromKey": "from_id",
+      "toKey": "to_id",
+      "attribute": [
+        {
+          "name": "src",
+          "type": "STRING"
+        }
+      ]
+    },
+    {
+      "label": "SUPPLY_IN",
+      "fromNodeLabel": "Role",
+      "toNodeLabel": "Location",
+      "dataSourceGroup": {
+        "externalDataSource": {
+          "enabled": true,
+          "catalog": "curie_pg",
+          "schema": "public",
+          "table": "edge_supply_in",
+          "mappedField": [
+            {
+              "sourceFieldName": "id",
+              "targetFieldName": "id"
+            },
+            {
+              "sourceFieldName": "from_id",
+              "targetFieldName": "from_id"
+            },
+            {
+              "sourceFieldName": "to_id",
+              "targetFieldName": "to_id"
+            },
+            {
+              "sourceFieldName": "attrition_pct",
+              "targetFieldName": "attrition_pct"
+            },
+            {
+              "sourceFieldName": "demand_growth_pct",
+              "targetFieldName": "demand_growth_pct"
+            },
+            {
+              "sourceFieldName": "median_salary_usd",
+              "targetFieldName": "median_salary_usd"
+            },
+            {
+              "sourceFieldName": "src",
+              "targetFieldName": "src"
+            },
+            {
+              "sourceFieldName": "talent_pool",
+              "targetFieldName": "talent_pool"
+            },
+            {
+              "sourceFieldName": "time_to_hire_days",
+              "targetFieldName": "time_to_hire_days"
+            }
+          ]
+        }
+      },
+      "id": [
+        {
+          "name": "id",
+          "type": "STRING"
+        }
+      ],
+      "fromKey": "from_id",
+      "toKey": "to_id",
+      "attribute": [
+        {
+          "name": "attrition_pct",
+          "type": "INT"
+        },
+        {
+          "name": "demand_growth_pct",
+          "type": "INT"
+        },
+        {
+          "name": "median_salary_usd",
+          "type": "INT"
+        },
+        {
+          "name": "src",
+          "type": "STRING"
+        },
+        {
+          "name": "talent_pool",
+          "type": "INT"
+        },
+        {
+          "name": "time_to_hire_days",
+          "type": "INT"
+        }
+      ]
+    },
+    {
+      "label": "ADJACENT_TO",
+      "fromNodeLabel": "Skill",
+      "toNodeLabel": "Skill",
+      "dataSourceGroup": {
+        "externalDataSource": {
+          "enabled": true,
+          "catalog": "curie_pg",
+          "schema": "public",
+          "table": "edge_adjacent_to",
+          "mappedField": [
+            {
+              "sourceFieldName": "id",
+              "targetFieldName": "id"
+            },
+            {
+              "sourceFieldName": "from_id",
+              "targetFieldName": "from_id"
+            },
+            {
+              "sourceFieldName": "to_id",
+              "targetFieldName": "to_id"
+            },
+            {
+              "sourceFieldName": "src",
+              "targetFieldName": "src"
+            }
+          ]
+        }
+      },
+      "id": [
+        {
+          "name": "id",
+          "type": "STRING"
+        }
+      ],
+      "fromKey": "from_id",
+      "toKey": "to_id",
+      "attribute": [
+        {
+          "name": "src",
+          "type": "STRING"
+        }
+      ]
+    },
+    {
+      "label": "HQ_IN",
+      "fromNodeLabel": "Company",
+      "toNodeLabel": "Location",
+      "dataSourceGroup": {
+        "externalDataSource": {
+          "enabled": true,
+          "catalog": "curie_pg",
+          "schema": "public",
+          "table": "edge_hq_in",
+          "mappedField": [
+            {
+              "sourceFieldName": "id",
+              "targetFieldName": "id"
+            },
+            {
+              "sourceFieldName": "from_id",
+              "targetFieldName": "from_id"
+            },
+            {
+              "sourceFieldName": "to_id",
+              "targetFieldName": "to_id"
+            },
+            {
+              "sourceFieldName": "src",
+              "targetFieldName": "src"
+            }
+          ]
+        }
+      },
+      "id": [
+        {
+          "name": "id",
+          "type": "STRING"
+        }
+      ],
+      "fromKey": "from_id",
+      "toKey": "to_id",
+      "attribute": [
+        {
+          "name": "src",
+          "type": "STRING"
+        }
+      ]
+    },
+    {
+      "label": "HAS_HUB",
+      "fromNodeLabel": "Company",
+      "toNodeLabel": "Location",
+      "dataSourceGroup": {
+        "externalDataSource": {
+          "enabled": true,
+          "catalog": "curie_pg",
+          "schema": "public",
+          "table": "edge_has_hub",
+          "mappedField": [
+            {
+              "sourceFieldName": "id",
+              "targetFieldName": "id"
+            },
+            {
+              "sourceFieldName": "from_id",
+              "targetFieldName": "from_id"
+            },
+            {
+              "sourceFieldName": "to_id",
+              "targetFieldName": "to_id"
+            },
+            {
+              "sourceFieldName": "headcount",
+              "targetFieldName": "headcount"
+            },
+            {
+              "sourceFieldName": "src",
+              "targetFieldName": "src"
+            }
+          ]
+        }
+      },
+      "id": [
+        {
+          "name": "id",
+          "type": "STRING"
+        }
+      ],
+      "fromKey": "from_id",
+      "toKey": "to_id",
+      "attribute": [
+        {
+          "name": "headcount",
+          "type": "INT"
+        },
+        {
+          "name": "src",
+          "type": "STRING"
+        }
+      ]
+    },
+    {
+      "label": "HIRES",
+      "fromNodeLabel": "Company",
+      "toNodeLabel": "Role",
+      "dataSourceGroup": {
+        "externalDataSource": {
+          "enabled": true,
+          "catalog": "curie_pg",
+          "schema": "public",
+          "table": "edge_hires",
+          "mappedField": [
+            {
+              "sourceFieldName": "id",
+              "targetFieldName": "id"
+            },
+            {
+              "sourceFieldName": "from_id",
+              "targetFieldName": "from_id"
+            },
+            {
+              "sourceFieldName": "to_id",
+              "targetFieldName": "to_id"
+            },
+            {
+              "sourceFieldName": "src",
+              "targetFieldName": "src"
+            }
+          ]
+        }
+      },
+      "id": [
+        {
+          "name": "id",
+          "type": "STRING"
+        }
+      ],
+      "fromKey": "from_id",
+      "toKey": "to_id",
+      "attribute": [
+        {
+          "name": "src",
+          "type": "STRING"
+        }
+      ]
+    },
+    {
+      "label": "POSTED",
+      "fromNodeLabel": "Company",
+      "toNodeLabel": "Posting",
+      "dataSourceGroup": {
+        "externalDataSource": {
+          "enabled": true,
+          "catalog": "curie_pg",
+          "schema": "public",
+          "table": "edge_posted",
+          "mappedField": [
+            {
+              "sourceFieldName": "id",
+              "targetFieldName": "id"
+            },
+            {
+              "sourceFieldName": "from_id",
+              "targetFieldName": "from_id"
+            },
+            {
+              "sourceFieldName": "to_id",
+              "targetFieldName": "to_id"
+            },
+            {
+              "sourceFieldName": "src",
+              "targetFieldName": "src"
+            }
+          ]
+        }
+      },
+      "id": [
+        {
+          "name": "id",
+          "type": "STRING"
+        }
+      ],
+      "fromKey": "from_id",
+      "toKey": "to_id",
+      "attribute": [
+        {
+          "name": "src",
+          "type": "STRING"
+        }
+      ]
+    },
+    {
+      "label": "ABOUT",
+      "fromNodeLabel": "Signal",
+      "toNodeLabel": "Company",
+      "dataSourceGroup": {
+        "externalDataSource": {
+          "enabled": true,
+          "catalog": "curie_pg",
+          "schema": "public",
+          "table": "edge_about",
+          "mappedField": [
+            {
+              "sourceFieldName": "id",
+              "targetFieldName": "id"
+            },
+            {
+              "sourceFieldName": "from_id",
+              "targetFieldName": "from_id"
+            },
+            {
+              "sourceFieldName": "to_id",
+              "targetFieldName": "to_id"
+            },
+            {
+              "sourceFieldName": "src",
+              "targetFieldName": "src"
+            }
+          ]
+        }
+      },
+      "id": [
+        {
+          "name": "id",
+          "type": "STRING"
+        }
+      ],
+      "fromKey": "from_id",
+      "toKey": "to_id",
+      "attribute": [
+        {
+          "name": "src",
+          "type": "STRING"
+        }
+      ]
+    },
+    {
+      "label": "AT",
+      "fromNodeLabel": "Signal",
+      "toNodeLabel": "Location",
+      "dataSourceGroup": {
+        "externalDataSource": {
+          "enabled": true,
+          "catalog": "curie_pg",
+          "schema": "public",
+          "table": "edge_at",
+          "mappedField": [
+            {
+              "sourceFieldName": "id",
+              "targetFieldName": "id"
+            },
+            {
+              "sourceFieldName": "from_id",
+              "targetFieldName": "from_id"
+            },
+            {
+              "sourceFieldName": "to_id",
+              "targetFieldName": "to_id"
+            },
+            {
+              "sourceFieldName": "src",
+              "targetFieldName": "src"
+            }
+          ]
+        }
+      },
+      "id": [
+        {
+          "name": "id",
+          "type": "STRING"
+        }
+      ],
+      "fromKey": "from_id",
+      "toKey": "to_id",
+      "attribute": [
+        {
+          "name": "src",
+          "type": "STRING"
+        }
+      ]
+    },
+    {
+      "label": "FOR_ROLE",
+      "fromNodeLabel": "Posting",
+      "toNodeLabel": "Role",
+      "dataSourceGroup": {
+        "externalDataSource": {
+          "enabled": true,
+          "catalog": "curie_pg",
+          "schema": "public",
+          "table": "edge_for_role",
+          "mappedField": [
+            {
+              "sourceFieldName": "id",
+              "targetFieldName": "id"
+            },
+            {
+              "sourceFieldName": "from_id",
+              "targetFieldName": "from_id"
+            },
+            {
+              "sourceFieldName": "to_id",
+              "targetFieldName": "to_id"
+            },
+            {
+              "sourceFieldName": "src",
+              "targetFieldName": "src"
+            }
+          ]
+        }
+      },
+      "id": [
+        {
+          "name": "id",
+          "type": "STRING"
+        }
+      ],
+      "fromKey": "from_id",
+      "toKey": "to_id",
+      "attribute": [
+        {
+          "name": "src",
+          "type": "STRING"
+        }
+      ]
+    },
+    {
+      "label": "LOCATED_IN",
+      "fromNodeLabel": "Posting",
+      "toNodeLabel": "Location",
+      "dataSourceGroup": {
+        "externalDataSource": {
+          "enabled": true,
+          "catalog": "curie_pg",
+          "schema": "public",
+          "table": "edge_located_in",
+          "mappedField": [
+            {
+              "sourceFieldName": "id",
+              "targetFieldName": "id"
+            },
+            {
+              "sourceFieldName": "from_id",
+              "targetFieldName": "from_id"
+            },
+            {
+              "sourceFieldName": "to_id",
+              "targetFieldName": "to_id"
+            },
+            {
+              "sourceFieldName": "src",
+              "targetFieldName": "src"
+            }
+          ]
+        }
+      },
+      "id": [
+        {
+          "name": "id",
+          "type": "STRING"
+        }
+      ],
+      "fromKey": "from_id",
+      "toKey": "to_id",
+      "attribute": [
+        {
+          "name": "src",
+          "type": "STRING"
+        }
+      ]
+    },
+    {
+      "label": "REQUIRES",
+      "fromNodeLabel": "Posting",
+      "toNodeLabel": "Skill",
+      "dataSourceGroup": {
+        "externalDataSource": {
+          "enabled": true,
+          "catalog": "curie_pg",
+          "schema": "public",
+          "table": "edge_requires",
+          "mappedField": [
+            {
+              "sourceFieldName": "id",
+              "targetFieldName": "id"
+            },
+            {
+              "sourceFieldName": "from_id",
+              "targetFieldName": "from_id"
+            },
+            {
+              "sourceFieldName": "to_id",
+              "targetFieldName": "to_id"
+            },
+            {
+              "sourceFieldName": "src",
+              "targetFieldName": "src"
+            }
+          ]
+        }
+      },
+      "id": [
+        {
+          "name": "id",
+          "type": "STRING"
+        }
+      ],
+      "fromKey": "from_id",
+      "toKey": "to_id",
+      "attribute": [
+        {
+          "name": "src",
+          "type": "STRING"
+        }
+      ]
+    },
+    {
+      "label": "COVERS_ROLE",
+      "fromNodeLabel": "Brief",
+      "toNodeLabel": "Role",
+      "dataSourceGroup": {
+        "externalDataSource": {
+          "enabled": true,
+          "catalog": "curie_pg",
+          "schema": "public",
+          "table": "edge_covers_role",
+          "mappedField": [
+            {
+              "sourceFieldName": "id",
+              "targetFieldName": "id"
+            },
+            {
+              "sourceFieldName": "from_id",
+              "targetFieldName": "from_id"
+            },
+            {
+              "sourceFieldName": "to_id",
+              "targetFieldName": "to_id"
+            },
+            {
+              "sourceFieldName": "src",
+              "targetFieldName": "src"
+            }
+          ]
+        }
+      },
+      "id": [
+        {
+          "name": "id",
+          "type": "STRING"
+        }
+      ],
+      "fromKey": "from_id",
+      "toKey": "to_id",
+      "attribute": [
+        {
+          "name": "src",
+          "type": "STRING"
+        }
+      ]
+    },
+    {
+      "label": "COVERS_LOCATION",
+      "fromNodeLabel": "Brief",
+      "toNodeLabel": "Location",
+      "dataSourceGroup": {
+        "externalDataSource": {
+          "enabled": true,
+          "catalog": "curie_pg",
+          "schema": "public",
+          "table": "edge_covers_location",
+          "mappedField": [
+            {
+              "sourceFieldName": "id",
+              "targetFieldName": "id"
+            },
+            {
+              "sourceFieldName": "from_id",
+              "targetFieldName": "from_id"
+            },
+            {
+              "sourceFieldName": "to_id",
+              "targetFieldName": "to_id"
+            },
+            {
+              "sourceFieldName": "src",
+              "targetFieldName": "src"
+            }
+          ]
+        }
+      },
+      "id": [
+        {
+          "name": "id",
+          "type": "STRING"
+        }
+      ],
+      "fromKey": "from_id",
+      "toKey": "to_id",
+      "attribute": [
+        {
+          "name": "src",
+          "type": "STRING"
+        }
+      ]
+    }
+  ]
+}
