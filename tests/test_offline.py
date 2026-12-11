@@ -169,3 +169,42 @@ def test_model_failover_on_overload():
     from curie import llm
     assert llm.is_cooling("gemini-3.1-flash-lite") and llm.preferred_order()[-1] == "gemini-3.1-flash-lite"
     assert r.trace[0]["kind"] == "fallback" and "503" in r.trace[0]["detail"]
+
+
+def test_graphrag_multihop_and_answer(monkeypatch):
+    from types import SimpleNamespace
+    from curie import graph as kg, llm
+
+    ctx = kg.retrieve("Who is hiring a Pricing Analyst in Krakow?")
+    assert {"Role:Pricing Analyst", "Location:Kraków"} <= set(ctx["seeds"])
+    assert {"Company:FareWise Labs", "Posting:JD-0028"} <= set(ctx["bridges"])
+    posted = next(f for f in ctx["facts"] if f["text"].startswith("FareWise Labs posted") and "JD-0028" in f["text"])
+    assert ctx["facts"][-1]["src"] == "MT-03"  # coverage fact always present
+
+    class FakeModels:
+        def __init__(self):
+            self.calls = []
+
+        def generate_content(self, model, contents):
+            self.calls.append(model)
+            if model == "busy-model":
+                raise RuntimeError("503 UNAVAILABLE")
+            band = posted["text"].split("salary band ")[1]
+            return SimpleNamespace(text=f"FareWise Labs [{posted['id']}], band {band} [F999]",
+                                   usage_metadata=SimpleNamespace(prompt_token_count=1000, candidates_token_count=50, thoughts_token_count=0))
+
+    fake = FakeModels()
+    monkeypatch.setattr(llm, "make_client", lambda: SimpleNamespace(models=fake))
+    out = kg.answer("q", ctx, ["busy-model", "ok-model"])
+    assert fake.calls == ["busy-model", "ok-model"] and out["model"] == "ok-model"
+    assert out["grounding"]["figures"] == 2 and out["grounding"]["grounded"] == 2
+    assert out["citations"]["invalid"] == ["F999"]
+    assert llm.is_cooling("busy-model")
+
+
+def test_graph_patterns():
+    from curie import graph as kg
+    assert kg.q_skill_path("Kubernetes", "LLM Evaluation") == ["Kubernetes", "MLOps", "LLM Evaluation"]
+    assert any(r["competitor"] == "Meridian AI" for r in kg.q_competitors("Transitly"))
+    assert kg.q_reskill("Data Scientist", "Product Manager")[0]["skill_to_learn"] == "Agentic AI"
+    assert len(kg.communities()) >= 3
