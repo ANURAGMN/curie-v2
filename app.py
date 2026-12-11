@@ -63,8 +63,9 @@ with st.sidebar:
                          help="Ordered by live health: models with free-tier quota left come first. If one fails, Curie fails over to the next.")
     if API_KEY:
         with st.expander("Model health"):
-            st.dataframe(pd.DataFrame([llm.HEALTH.get(m, {"model": m, "status": "unknown"}) for m in _models])[["model", "status"]],
-                         hide_index=True, width="stretch")
+            hdf = pd.DataFrame([llm.HEALTH.get(m, {"model": m, "status": "unknown"}) for m in _models])
+            st.dataframe(hdf[[c for c in ["model", "status", "detail"] if c in hdf.columns]], hide_index=True, width="stretch",
+                         column_config={"detail": st.column_config.TextColumn("detail", help="Error from the probe, if any")})
             if st.button("Re-check models", width="stretch"):
                 model_health.clear()
                 st.rerun()
