@@ -26,6 +26,7 @@ from curie.agents import DEFAULT_MODEL, PROMPT_VERSION  # noqa: E402
 from curie.data import COMPANIES, CORPUS_SUMMARY, DOCS, ROLES, SIGNALS, SKILLS, SUPPLY, public_locations  # noqa: E402
 from curie.engine import PRICE_IN, PRICE_OUT, ask  # noqa: E402
 from curie import llm  # noqa: E402
+from curie import graph as kg  # noqa: E402
 from curie.llm import backend  # noqa: E402
 from curie.evals import CASES, expected, score  # noqa: E402
 from curie.rag import Index, set_index  # noqa: E402
@@ -79,7 +80,7 @@ with st.sidebar:
         ss.msgs = []
         st.rerun()
 
-tab_ask, tab_data, tab_rag, tab_eval, tab_tel, tab_about = st.tabs(["Ask Curie", "Data graph", "Corpus & retrieval", "Evals", "Telemetry", "How it works"])
+tab_ask, tab_data, tab_rag, tab_graph, tab_eval, tab_tel, tab_about = st.tabs(["Ask Curie", "Data graph", "Corpus & retrieval", "GraphRAG", "Evals", "Telemetry", "How it works"])
 
 
 def run_and_log(q: str, md: str, source: str, history=None):
@@ -196,6 +197,137 @@ with tab_rag:
     with st.expander(f"Browse all {len(DOCS)} documents"):
         st.dataframe(pd.DataFrame(DOCS)[["doc_id", "doc_type", "title", "company", "role", "location", "date", "text"]],
                      hide_index=True, width="stretch")
+
+# ---------------------------------------------------------------- GraphRAG
+GRAPH_EXAMPLES = [
+    "Who is hiring a Pricing Analyst in Kraków, and what do they pay?",
+    "Which companies compete with Transitly for GenAI engineers in Bengaluru?",
+    "How could a Data Scientist move into Product Manager work, and which skills bridge the gap?",
+    "What is Kestrel Cloud doing in Hyderabad, and how does it affect Cloud Security Engineer hiring there?",
+    "Is Mumbai a good place to hire DevOps / SRE engineers?",
+]
+
+
+@st.cache_data
+def graph_communities():
+    return kg.communities()
+
+
+with tab_graph:
+    gs = kg.stats()
+    st.caption("Same simulated data, modeled as a property graph. Vector RAG finds passages that *sound* similar; GraphRAG follows "
+               "*relationships* (company → hub → talent pool, role → skill → adjacent skill), so multi-hop questions get the "
+               "connecting facts. Built with networkx in-process; the same schema runs on PuppyGraph (see `puppygraph/` in the repo).")
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Nodes", gs["nodes"])
+    m2.metric("Edges", gs["edges"])
+    m3.metric("Node types", len(gs["node_types"]))
+    m4.metric("Edge types", len(gs["edge_types"]))
+    with st.expander("Graph schema"):
+        c1, c2 = st.columns(2)
+        c1.dataframe(pd.DataFrame(gs["node_types"].items(), columns=["node label", "count"]), hide_index=True, width="stretch")
+        c2.dataframe(pd.DataFrame(gs["edge_types"].items(), columns=["edge label", "count"]), hide_index=True, width="stretch")
+        st.code("(Company)-[:HQ_IN|HAS_HUB {headcount}]->(Location)    (Company)-[:HIRES]->(Role)\n"
+                "(Role)-[:SUPPLY_IN {talent_pool, median_salary_usd, attrition_pct, ...}]->(Location)\n"
+                "(Role)-[:NEEDS]->(Skill)-[:ADJACENT_TO]-(Skill)\n"
+                "(Company)-[:POSTED]->(Posting)-[:FOR_ROLE]->(Role)   (Posting)-[:LOCATED_IN]->(Location)   (Posting)-[:REQUIRES]->(Skill)\n"
+                "(Signal)-[:ABOUT]->(Company)   (Signal)-[:AT]->(Location)   (Brief)-[:COVERS]->(Role|Location)", language="text")
+
+    st.markdown("#### Ask the graph")
+    def _pick_example():
+        if ss.g_ex != "(type your own)":
+            ss.g_q = ss.g_ex
+
+    ss.setdefault("g_q", GRAPH_EXAMPLES[0])
+    st.selectbox("Example", ["(type your own)"] + GRAPH_EXAMPLES, key="g_ex", on_change=_pick_example)
+    gq = st.text_input("Question", key="g_q")
+    cc1, cc2 = st.columns([1, 3])
+    compare = cc2.checkbox("Also answer with vector RAG (Quick mode) for comparison", value=False,
+                           help="Uses one more question from your session allowance.")
+    if cc1.button("Ask GraphRAG", type="primary", disabled=not gq):
+        if ss.used >= MAX_Q:
+            st.warning("Session question limit reached.")
+        else:
+            ctx = kg.retrieve(gq)
+            out = kg.answer(gq, ctx, [model] + [m for m in llm.preferred_order() if m != model]) if API_KEY else \
+                {"answer": "No Gemini key set: showing retrieved graph facts only.", "model": None, "ms": 0}
+            qid = uuid.uuid4().hex[:12]
+            telemetry.log_graph(qid, gq, ctx, out)
+            ss.used += 1
+            ss.g_last = {"q": gq, "ctx": ctx, "out": out}
+            if compare and ss.used < MAX_Q:
+                ss.g_last["rag"] = run_and_log(gq, "quick", "graphrag-compare")
+    last = ss.get("g_last")
+    if last:
+        ctx, out = last["ctx"], last["out"]
+        left, right = st.columns([3, 2]) if "rag" not in last else st.columns(2)
+        with left:
+            st.markdown("**GraphRAG answer**")
+            st.markdown(out["answer"])
+            g, c = out.get("grounding", {}), out.get("citations", {})
+            if out.get("model"):
+                st.caption(f"graphrag · {out['model']} · retrieval {ctx['ms']} ms + generation {out['ms']/1000:.1f}s · "
+                           f"{out['tokens_in'] + out['tokens_out']:,} tokens · ~${out['cost_usd']:.4f} · "
+                           + (f"{g['grounded']}/{g['figures']} figures grounded" if g.get("figures") else "no figures stated")
+                           + f" · {c.get('cited', 0)} facts cited" + (f" · **invalid: {', '.join(c['invalid'])}**" if c.get("invalid") else ""))
+            if g.get("unmatched"):
+                st.caption("Unmatched figures: " + ", ".join(g["unmatched"][:6]))
+            for fb in out.get("fallbacks", []):
+                st.caption(f"Skipped {fb['model']} (quota or busy), failed over.")
+        if "rag" in last:
+            with right:
+                st.markdown("**Vector RAG answer (Quick mode)**")
+                res, _ = last["rag"]
+                st.markdown(res.answer or "_No answer._")
+                gg = res.grounding
+                st.caption(f"{res.model} · {res.latency_ms/1000:.1f}s · {res.input_tokens + res.output_tokens:,} tokens · "
+                           + (f"{gg['grounded']}/{gg['figures']} figures grounded" if gg.get("figures") else "no figures stated"))
+        else:
+            with right:
+                st.markdown("**Linked entities**")
+                st.write(", ".join(kg.G.nodes[n]["name"] + f" ({kg.G.nodes[n]['type']})" for n in ctx["seeds"]) or "none")
+                if ctx.get("bridges"):
+                    st.markdown("**Bridge nodes** (touch 2+ entities)")
+                    st.write(", ".join(kg.G.nodes[n]["name"] for n in ctx["bridges"][:12]))
+                for p in ctx["paths"]:
+                    st.caption("Path: " + " → ".join(kg.G.nodes[n]["name"] for n in p))
+        if ctx["nodes"]:
+            st.markdown("**Retrieved subgraph** (black outline: linked entities; red edges: paths between them)")
+            st.graphviz_chart(kg.dot(ctx["nodes"], ctx["seeds"], ctx["paths"]), width="stretch")
+        with st.expander(f"Graph facts sent to the model ({len(ctx['facts'])})"):
+            st.dataframe(pd.DataFrame(ctx["facts"])[["id", "text", "src"]] if ctx["facts"] else pd.DataFrame(),
+                         hide_index=True, width="stretch")
+
+    st.markdown("#### Pattern queries (openCypher)")
+    st.caption("Questions that are hard for vector search but natural for a graph. The openCypher shown is what you would run "
+               "on PuppyGraph; here the same traversal runs in Python over the in-memory graph.")
+    pname = st.selectbox("Pattern", list(kg.PATTERNS))
+    pat = kg.PATTERNS[pname]
+    companies = [c["company"] for c in COMPANIES]
+    skills = [s["skill"] for s in SKILLS]
+    if pat["params"] == ["company"]:
+        args = [st.selectbox("Company", companies, key="p_co")]
+    elif pat["params"] == ["role", "role"]:
+        a1, a2 = st.columns(2)
+        args = [a1.selectbox("From role", ROLES, index=ROLES.index("Data Scientist"), key="p_r1"),
+                a2.selectbox("To role", ROLES, index=ROLES.index("Product Manager"), key="p_r2")]
+    else:
+        a1, a2 = st.columns(2)
+        args = [a1.selectbox("From skill", skills, index=skills.index("Kubernetes"), key="p_s1"),
+                a2.selectbox("To skill", skills, index=skills.index("LLM Evaluation"), key="p_s2")]
+    st.code(pat["cypher"], language="cypher")
+    rows = pat["fn"](*args)
+    if rows and isinstance(rows[0], str):
+        st.success(" → ".join(rows))
+    elif rows:
+        st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+    else:
+        st.info("No matches.")
+
+    st.markdown("#### Global view: communities")
+    st.caption("Louvain community detection over companies, locations, roles, skills, signals and briefs. This is the "
+               "'global search' half of GraphRAG: clusters of the market that move together. Summaries are built from the graph, so they cost no model calls.")
+    st.dataframe(pd.DataFrame(graph_communities()), hide_index=True, width="stretch")
 
 # ---------------------------------------------------------------- Evals
 with tab_eval:

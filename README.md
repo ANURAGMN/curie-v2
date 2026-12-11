@@ -6,6 +6,7 @@ My own version of Draup's Curie: a workforce-intelligence agent that answers hir
 
 - **Google ADK multi-agent system.** A quick single agent, plus a Deep Research pipeline (planner → researcher → writer). The researcher calls four specialist sub-agents (Talent Intelligence, Universe, Signals, Braindesk) as AgentTools.
 - **Hybrid RAG** over job postings, analyst briefs and methodology notes: BM25 plus Gemini embeddings, fused with reciprocal rank fusion, with citations by `doc_id`.
+- **GraphRAG tab.** The same data as a property graph (176 nodes, 971 edges): entity linking, personalized-PageRank subgraph retrieval with bridge nodes for multi-hop questions, cited graph facts, side-by-side comparison with vector RAG, openCypher pattern queries and Louvain communities. The [`puppygraph/`](puppygraph/) folder runs the identical graph on PuppyGraph (Docker) over openCypher and Gremlin.
 - **Built-in quality measurement.** Every answer gets a grounding check (each figure is traced to tool output) and a citation check (no fabricated sources). A 16-case eval suite covers retrieval recall, hallucination traps and out-of-scope refusals.
 - **Production-style telemetry.** Error rate, empty-answer rate, abstain rate, p50/p95 latency, tokens and cost per query, thumbs feedback, and a read-only SQL console over the logs.
 - **Resilience.** Quick retries on transient errors, then automatic failover down a model chain (Flash-Lite → 3.5 Flash → 3.6 Flash), recorded in the trace. Retrieval falls back to BM25 if embeddings are unavailable, with a **Rebuild embeddings** button.
@@ -47,20 +48,22 @@ The deployed app uses your API key for every visitor. `CURIE_MAX_QUERIES` limits
 pip install pytest && python -m pytest -q tests
 ```
 
-Seven tests. A scripted fake model runs the real ADK runner, the nested specialist agents, the recorder plugin, RAG, scoring and telemetry end to end; another test covers model failover on a 503.
+Nine tests. A scripted fake model runs the real ADK runner, the nested specialist agents, the recorder plugin, RAG, scoring and telemetry end to end; another test covers model failover on a 503; two more cover GraphRAG multi-hop retrieval, failover, grounding and the pattern queries.
 
 ## Project layout
 
 ```
-app.py              Streamlit UI: Ask, Data graph, Corpus & retrieval, Evals, Telemetry
+app.py              Streamlit UI: Ask, Data graph, Corpus & retrieval, GraphRAG, Evals, Telemetry
 curie/data.py       Simulated data graph + synthetic RAG corpus (deterministic seed)
 curie/rag.py        BM25 + Gemini embeddings, RRF fusion, filters, BM25 fallback
 curie/llm.py        Gemini client config: backend choice, retry policy
 curie/tools.py      ADK function tools
 curie/agents.py     ADK agents: quick agent, deep SequentialAgent with AgentTool specialists
 curie/engine.py     Runner + RecorderPlugin (trace, tokens, cost), grounding/citation checks, model failover
+curie/graph.py      GraphRAG: property graph, entity linking, PPR retrieval, cited answers, communities, patterns
 curie/evals.py      16 eval cases with data-derived expectations and scoring
 curie/telemetry.py  SQLite logging and read-only SQL
+puppygraph/         Same graph on PuppyGraph: Postgres tables, schema.json, docker-compose, openCypher/Gremlin
 tests/              Offline end-to-end tests with a fake LLM
 ```
 

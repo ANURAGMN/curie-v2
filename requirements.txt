@@ -3,3 +3,4 @@ google-genai>=3.8.0
 streamlit==1.68.0
 pandas>=2.2
 numpy>=1.26
+networkx>=3.3
