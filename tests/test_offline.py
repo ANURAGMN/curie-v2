@@ -223,3 +223,19 @@ def test_graph_needs_no_scipy(monkeypatch):
     from curie import graph as kg
     ctx = kg.retrieve("Which companies compete with Transitly for GenAI engineers in Bengaluru?")
     assert ctx["facts"] and len(kg.communities()) >= 3
+
+
+def test_health_check_never_blocks(monkeypatch):
+    import time
+    from curie import llm
+
+    def probe(m):
+        time.sleep(5 if m == llm.CANDIDATES[0] else 0)
+        return {"model": m, "status": "ok", "ms": 1, "detail": ""}
+
+    monkeypatch.setattr(llm, "probe", probe)
+    t0 = time.time()
+    res = {r["model"]: r["status"] for r in llm.probe_all(deadline_s=0.5)}
+    assert time.time() - t0 < 2
+    assert res[llm.CANDIDATES[0]] == "slow" and llm.preferred_order()[-1] != llm.CANDIDATES[1]
+    assert llm.classify("httpx.ReadTimeout: timed out") == "slow"
