@@ -72,18 +72,13 @@ def classify(err: str) -> str:
     return "error"
 
 
-PROBE_TIMEOUT_MS = 8000
-
-
 def probe(model: str) -> dict:
     """One tiny request, no retries: is this model usable with this key right now?"""
     import time
     from google import genai
     t0 = time.perf_counter()
     try:
-        # keep a reference (an unreferenced client closes itself); hard 8 s timeout, one attempt
-        client = genai.Client(**client_kwargs(), http_options=types.HttpOptions(
-            timeout=PROBE_TIMEOUT_MS, retry_options=types.HttpRetryOptions(attempts=1)))
+        client = genai.Client(**client_kwargs())  # keep a reference: an unreferenced client closes itself
         client.models.generate_content(
             model=model, contents="Reply with OK.", config=types.GenerateContentConfig(max_output_tokens=8))
         status, detail = "ok", ""
