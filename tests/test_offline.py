@@ -223,6 +223,7 @@ def test_graph_needs_no_scipy(monkeypatch):
     from curie import graph as kg
     ctx = kg.retrieve("Which companies compete with Transitly for GenAI engineers in Bengaluru?")
     assert ctx["facts"] and len(kg.communities()) >= 3
+    assert kg.retrieve_hybrid("Which companies compete with Transitly for GenAI engineers in Bengaluru?")["facts"]
 
 
 def test_health_check_never_blocks(monkeypatch):
@@ -239,3 +240,38 @@ def test_health_check_never_blocks(monkeypatch):
     assert time.time() - t0 < 2
     assert res[llm.CANDIDATES[0]] == "slow" and llm.preferred_order()[-1] != llm.CANDIDATES[1]
     assert llm.classify("httpx.ReadTimeout: timed out") == "slow"
+
+
+def test_hybrid_scoring_competitor_question():
+    from curie import graph as kg
+    assert kg.G.has_edge("Signal:SIG-13", "Company:Transitly", "TARGETS")  # entity extracted from the signal text
+    q = "Which companies compete with Transitly for GenAI engineers in Bengaluru?"
+    p = kg.parse_question(q)
+    assert p["intent"] == "company" and p["time"]["mode"] == "freshness"
+    ctx = kg.retrieve_hybrid(q)
+    assert set(ctx["bridge_used"]) == {"Company:Meridian AI", "Company:FareWise Labs"}
+    texts = [f["text"] for f in ctx["facts"]]
+    assert "away from Transitly" in texts[0]  # the poaching signal ranks first
+    sel = " | ".join(texts)
+    assert "Meridian AI has a hub in Bengaluru" in sel and "FareWise Labs has a hub in Bengaluru" in sel
+    assert "Voyagr has a hub in Bengaluru" not in sel  # Bengaluru hub, but doesn't hire GenAI engineers
+    assert abs(sum(ctx["weights_effective"].values()) - 1) < 1e-9
+    for c in ctx["scored"]:
+        assert 0 <= c["semantic"] <= 1 and 0 <= c["graph"] <= 1 and 0 <= c["temporal"] <= 1 and c["bridge"] in (0, 1)
+
+
+def test_hybrid_time_window_and_single_entity():
+    from curie import graph as kg
+    ctx = kg.retrieve_hybrid("What happened in Bengaluru in October 2026?")
+    assert ctx["parsed"]["time"]["label"] == "2026-10-01 to 2026-10-31"
+    assert all(not c["date"] or c["date"].startswith("2026-10") for c in ctx["scored"])  # hard filter
+    assert "Doubled pricing-analytics openings" in ctx["facts"][0]["text"]
+    assert ctx["weights_effective"]["bridge"] == 0  # one entity: no bridges, weight redistributed
+
+
+def test_retrieval_eval_hybrid_beats_baseline():
+    from curie import graph_eval as ge
+    r = ge.evaluate(k=10)
+    hyb, ppr = r["Hybrid (semantic + graph + temporal + bridge)"]["mean"], r["PPR baseline (previous method)"]["mean"]
+    assert hyb["R@K"] > ppr["R@K"] and hyb["MRR"] > ppr["MRR"]
+    assert all(0 <= v["mean"]["nDCG@K"] <= 1 for v in r.values())
