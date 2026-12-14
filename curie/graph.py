@@ -513,7 +513,8 @@ def retrieve_hybrid(question: str, weights: dict | None = None, params: dict | N
             paths.append(nx.shortest_path(UG, a_, b_))
         except nx.NetworkXNoPath:
             pass
-    nodes = list(dict.fromkeys(seeds + [e for f in facts for e in f["ends"]]))
+    # nodes to draw: entities, bridges in use, and the top 12 evidence units (a record by its own node only)
+    nodes = list(dict.fromkeys(seeds + used + [e for f in facts[:12] for e in ([f["anchor"]] if "anchor" in f else f["ends"])]))
     base.update({"bridges": bridges, "bridge_used": used, "nodes": nodes, "facts": facts, "scored": cands,
                  "paths": paths, "semantic_method": sem_method, "weights_effective": ww,
                  "counts": {"graph_nodes": G.number_of_nodes(), "graph_edges": G.number_of_edges(),
