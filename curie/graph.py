@@ -420,7 +420,8 @@ class FactEmbeddings:
         if not hasattr(self, "_q"):
             self._q = {}
         if question not in self._q:  # one embedding call per distinct question
-            self._q[question] = self.embedder.embed([question], "RETRIEVAL_QUERY")[0]
+            # one attempt, no backoff: a question never waits on quota; the caller falls back to BM25
+            self._q[question] = self.embedder.embed([question], "RETRIEVAL_QUERY", attempts=1)[0]
         qv = self._q[question]
         return np.array([float(self.m[self.row[t]] @ qv) if t in self.row else 0.0 for t in texts])
 
@@ -582,14 +583,16 @@ def answer(question: str, ctx: dict, models: list[str]) -> dict:
             out["tokens_out"] = (getattr(u, "candidates_token_count", 0) or 0) + (getattr(u, "thoughts_token_count", 0) or 0)
             break
         except Exception as e:  # noqa: BLE001
-            if not TRANSIENT.search(str(e)):
-                raise
+            if not TRANSIENT.search(str(e)):  # not quota/overload: stop, report, keep the evidence on screen
+                out["error"] = f"{type(e).__name__}: {str(e)[:200]}"
+                break
             llm.cool_down(m, str(e))
             out["fallbacks"].append({"model": m, "error": str(e)[:160]})
     out["ms"] = round((time.perf_counter() - t0) * 1000)
     out["cost_usd"] = round(out["tokens_in"] / 1e6 * PRICE_IN + out["tokens_out"] / 1e6 * PRICE_OUT, 6)
     if not out["model"]:
-        out["answer"] = "Every Gemini model is out of quota or busy right now. The retrieved graph facts are shown below."
+        out["answer"] = (f"The model call failed ({out['error']}). The retrieved evidence is shown below." if out.get("error")
+                         else "Every Gemini model is out of quota or busy right now. The retrieved evidence is shown below.")
         return out
     nums: list[float] = []
     _numbers([f["text"] for f in ctx["facts"]], nums)

@@ -61,19 +61,19 @@ class Embedder:
         from .llm import make_client
         self.client = make_client()
 
-    def embed(self, texts: list[str], task: str) -> np.ndarray:
+    def embed(self, texts: list[str], task: str, attempts: int = 4) -> np.ndarray:
         import time
         from google.genai import types
         vecs, step = [], int(os.getenv("CURIE_EMBED_BATCH", "20"))
         for i in range(0, len(texts), step):
-            for attempt in range(4):  # free-tier quotas are per minute: back off on 429
+            for attempt in range(attempts):  # free-tier quotas are per minute: back off on 429
                 try:
                     r = self.client.models.embed_content(
                         model=EMBED_MODEL, contents=texts[i:i + step],
                         config=types.EmbedContentConfig(task_type=task, output_dimensionality=EMBED_DIM))
                     break
                 except Exception as e:
-                    if "429" not in str(e) or attempt == 3:
+                    if "429" not in str(e) or attempt == attempts - 1:
                         raise
                     time.sleep(20 * (attempt + 1))
             vecs += [e.values for e in r.embeddings]
