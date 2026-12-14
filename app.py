@@ -253,15 +253,27 @@ def graph_communities():
     return kg.communities()
 
 
-@st.cache_resource(show_spinner="Embedding the graph's evidence units once (about 400 sentences)…")
+@st.cache_resource(show_spinner=False)
+def fact_embedder() -> dict:
+    """Builds the evidence-unit embeddings in a background thread, so no question ever waits for them."""
+    import threading
+    holder = {"fe": None, "status": "BM25 keyword match (no Gemini key)"}
+    if API_KEY:
+        holder["status"] = "BM25 keyword match (Gemini embeddings still building in the background)"
+
+        def run():
+            try:
+                holder["fe"] = kg.FactEmbeddings()
+                holder["status"] = holder["fe"].status
+            except Exception as e:  # noqa: BLE001
+                holder["status"] = f"BM25 keyword match (embedding failed: {type(e).__name__}: {str(e)[:100]})"
+        threading.Thread(target=run, daemon=True).start()
+    return holder
+
+
 def load_fact_embeddings():
-    if not API_KEY:
-        return None, "BM25 keyword match (no Gemini key)"
-    try:
-        fe = kg.FactEmbeddings()
-        return fe, fe.status
-    except Exception as e:  # noqa: BLE001
-        return None, f"BM25 keyword match (embedding failed: {type(e).__name__}: {str(e)[:120]})"
+    h = fact_embedder()
+    return h["fe"], h["status"]
 
 
 def graph_settings() -> tuple[dict, dict]:
@@ -281,6 +293,7 @@ def graph_settings() -> tuple[dict, dict]:
 
 
 with tab_graph:
+    fact_embedder()  # start building evidence embeddings as soon as the page loads
     gs = kg.stats()
     st.caption("The same simulated data as a property graph. Vector RAG finds passages that *sound* like the question; "
                "GraphRAG follows *relationships* (company → hub → city, role → skill → adjacent skill) and scores every piece "
@@ -330,8 +343,8 @@ with tab_graph:
             if gm == "hybrid":
                 fe, fe_status = load_fact_embeddings()
                 ctx = kg.retrieve_hybrid(gq, weights=weights, params=params, emb=fe)
-                ctx["semantic_status"] = fe_status if ctx.get("semantic_method") == "embeddings" else \
-                    "BM25 keyword match (" + ("embeddings unavailable" if fe is None else "embedding call failed") + ")"
+                ctx["semantic_status"] = fe_status if (fe is None or ctx.get("semantic_method") == "embeddings") else \
+                    "BM25 keyword match (the question's embedding call failed, e.g. quota)"
             else:
                 ctx = {**kg.retrieve(gq), "method": "ppr"}
             out = kg.answer(gq, ctx, [model] + [m for m in llm.preferred_order() if m != model]) if API_KEY else \
