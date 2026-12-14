@@ -54,7 +54,7 @@ def log_graph(qid: str, question: str, ctx: dict, out: dict, source: str = "grap
     g, c = out.get("grounding", {}), out.get("citations", {})
     with conn() as db:
         db.execute("INSERT OR REPLACE INTO queries VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (
-            qid, time.strftime("%Y-%m-%d %H:%M:%S"), source, "graphrag", out.get("model"), "graph-v1", question, out.get("answer", ""),
+            qid, time.strftime("%Y-%m-%d %H:%M:%S"), source, "graphrag", out.get("model"), f"graph-{ctx.get('method', 'ppr')}", question, out.get("answer", ""),
             ctx.get("ms", 0) + out.get("ms", 0), 1 + len(out.get("fallbacks", [])), out.get("tokens_in", 0), out.get("tokens_out", 0),
             out.get("cost_usd", 0.0), 0, 0, "graphrag", "graph", len(ctx.get("facts", [])), c.get("cited", 0),
             len(c.get("invalid", [])), g.get("figures", 0), g.get("grounded", 0),

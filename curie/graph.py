@@ -15,8 +15,10 @@ Global view: Louvain communities with deterministic summaries (no LLM cost).
 """
 from __future__ import annotations
 
+import math
 import re
 import time
+import time as time_mod
 from itertools import combinations
 from typing import Any
 
@@ -78,6 +80,11 @@ def build() -> nx.MultiDiGraph:
         node("Signal", sid, date=s["date"], kind=s["type"], text=s["signal"])
         edge(nid("Signal", sid), nid("Company", s["company"]), "ABOUT", sid)
         edge(nid("Signal", sid), nid("Location", s["location"]), "AT", sid)
+        # Entity extraction from the signal text: companies named in it (other than the subject) get a TARGETS
+        # edge, so "hiring GenAI engineers away from Transitly" links the signal to Transitly, not only to Meridian AI.
+        for c in D.COMPANIES:
+            if c["company"] != s["company"] and re.search(rf"\b{re.escape(c['company'])}\b", s["signal"]):
+                edge(nid("Signal", sid), nid("Company", c["company"]), "TARGETS", sid)
     for d in D.DOCS:
         if d["doc_type"] == "job_posting":
             p = nid("Posting", d["doc_id"])
@@ -100,6 +107,7 @@ def build() -> nx.MultiDiGraph:
 
 G = build()
 UG = nx.Graph(G)  # undirected simple view for ranking and paths
+BG = nx.Graph([(u, v) for u, v, k in G.edges(keys=True) if k != "SUPPLY_IN"])  # specific links only, for bridges
 
 
 def stats() -> dict:
@@ -155,6 +163,10 @@ def fact_text(u: str, v: str, a: dict) -> str:
         return f"{s['date']} {s['kind']} signal about {nv}: {s['text']}"
     if r == "AT":
         return f"Signal {nu} happened in {nv}"
+    if r == "TARGETS":
+        sg = G.nodes[u]
+        about = next(G.nodes[x]["name"] for _, x, k in G.out_edges(u, keys=True) if k == "ABOUT")
+        return f"{sg['date']} {sg['kind']} signal by {about} targets {nv}: {sg['text']}"
     if r == "POSTED":
         p = G.nodes[v]
         return f"{nu} posted {p['title']} ({nv}), salary band {_money(p['salary_low_usd'])}-{_money(p['salary_high_usd'])}"
@@ -267,6 +279,247 @@ def retrieve(question: str, max_nodes: int = 30, max_facts: int = 60) -> dict:
         f["id"] = f"F{i}"
     return {"seeds": seeds, "bridges": sorted(bridge), "nodes": sorted(keep, key=lambda n: -pr.get(n, 0)), "facts": facts, "paths": paths,
             "ms": round((time.perf_counter() - t0) * 1000)}
+
+
+# ================================================================ hybrid relevance scoring
+# Score(f) = w_s·S_semantic + w_g·S_graph + w_t·S_temporal + w_b·S_bridge
+# The first three terms follow graphrag_relevance_scoring_approach.md (semantic match, graph-distance decay,
+# time alignment). The bridge term rewards facts that touch a node joining two or more question entities: the
+# multi-hop evidence that semantic similarity and distance from one start node both miss.
+
+DEFAULT_WEIGHTS = {"semantic": 0.40, "graph": 0.25, "temporal": 0.15, "bridge": 0.20}
+DEFAULT_PARAMS = {"lam": 0.5, "max_hops": 2, "half_life_days": 180, "align_half_life_days": 30,
+                  "top_k": 25, "min_score": 0.45, "min_keep": 8}
+MONTHS = {m: i for i, m in enumerate(["january", "february", "march", "april", "may", "june", "july", "august",
+                                      "september", "october", "november", "december"], 1)}
+INTENTS = [  # (intent, node type the answer is made of, trigger phrases)
+    ("company", "Company", ["which compan", "what compan", "competitor", "compete", "rival", "who is hiring",
+                            "who s hiring", "whos hiring", "which employer", "peers"]),
+    ("skill", "Skill", ["skill", "reskill", "upskill", "learn"]),
+    ("location", "Location", ["where", "which city", "which location", "which hub", "best place"]),
+    ("role", "Role", ["which role", "what role", "hardest to hire"]),
+    ("event", "Signal", ["what happened", "what changed", "news", "latest", "recent", "events", "signals"]),
+]
+
+
+def _d(s: str):
+    import datetime as dt
+    return dt.date.fromisoformat(s if len(s) == 10 else s + "-15")
+
+
+DATA_AS_OF = max(_d(a["date"]) for _, a in G.nodes(data=True) if a.get("date"))
+RECORD_TYPES = ("Posting", "Signal", "Brief")  # scored as one evidence record each, carrying all their links
+EDGE_FACT_RELS = ("HQ_IN", "HAS_HUB", "HIRES", "NEEDS", "ADJACENT_TO", "SUPPLY_IN")
+
+
+def _linked(n: str, rel: str, out: bool = True) -> list[str]:
+    es = G.out_edges(n, keys=True) if out else G.in_edges(n, keys=True)
+    return [G.nodes[(v if out else u)]["name"] for u, v, k in es if k == rel]
+
+
+def record_text(n: str) -> str:
+    """One self-contained sentence per posting, signal or brief (the candidate unit for dated evidence)."""
+    a = G.nodes[n]
+    if a["type"] == "Posting":
+        co, role, loc = _linked(n, "POSTED", out=False), _linked(n, "FOR_ROLE"), _linked(n, "LOCATED_IN")
+        return (f"{co[0]} posted {a['title']} ({a['name']}, {a['date']}): {role[0]} role in {loc[0]}; asks for "
+                f"{', '.join(_linked(n, 'REQUIRES'))}; salary band {_money(a['salary_low_usd'])}-{_money(a['salary_high_usd'])}")
+    if a["type"] == "Signal":
+        tg = _linked(n, "TARGETS")
+        return (f"{a['date']} {a['kind']} signal by {_linked(n, 'ABOUT')[0]} in {_linked(n, 'AT')[0]}"
+                + (f" (targets {', '.join(tg)})" if tg else "") + f": {a['text']}")
+    if a["type"] == "Brief":
+        return f"Analyst brief {a['name']} \"{a['title']}\" ({a['date']}) covers {', '.join(_linked(n, 'COVERS'))}: {a['summary']}"
+    return node_fact(n) or a["name"]
+
+
+def candidate_units() -> list[dict]:
+    """Every scoreable evidence unit in the graph: structural edge facts, evidence records, entity profiles."""
+    units = []
+    for u, v, a in G.edges(data=True):
+        if a["rel"] in EDGE_FACT_RELS:
+            units.append({"text": fact_text(u, v, a), "rel": a["rel"], "src": a["src"], "ends": [u, v], "date": None})
+    for n, a in G.nodes(data=True):
+        if a["type"] in RECORD_TYPES:
+            units.append({"text": record_text(n), "rel": a["type"].upper(), "src": a["name"],
+                          "ends": [n] + list(UG.neighbors(n)), "anchor": n, "date": a.get("date")})
+        elif node_fact(n):
+            units.append({"text": node_fact(n), "rel": "PROFILE", "src": a["type"].lower() + "s", "ends": [n],
+                          "anchor": n, "date": None})
+    return units
+
+
+UNITS = candidate_units()
+
+
+def parse_question(question: str) -> dict:
+    """Step 1: entities, intent and time constraint. No LLM: name matching and simple patterns."""
+    import calendar
+    import datetime as dt
+    q = D.norm(question)
+    intent, target = "general", None
+    for name, typ, words in INTENTS:
+        if any(w in q for w in words):
+            intent, target = name, typ
+            break
+    time = {"mode": "freshness", "label": f"none stated: prefer recent (as of {DATA_AS_OF})"}
+    m = re.search(r"\b(20\d\d)-(\d\d)-(\d\d)\b", question)
+    mm = re.search(r"\b(" + "|".join(MONTHS) + r")\b(?:\s+(20\d\d))?", q)
+    last = re.search(r"\b(?:last|past)\s+(\d+)\s+(day|week|month)s?\b", q)
+    if m:
+        t = dt.date(int(m[1]), int(m[2]), int(m[3]))
+        time = {"mode": "window", "start": t, "end": t, "label": f"on {t}"}
+    elif mm:
+        y = int(mm[2]) if mm[2] else DATA_AS_OF.year
+        mo = MONTHS[mm[1]]
+        start, end = dt.date(y, mo, 1), dt.date(y, mo, calendar.monthrange(y, mo)[1])
+        if re.search(r"\b(since|after|from)\s+" + mm[1], q):
+            end = DATA_AS_OF
+        time = {"mode": "window", "start": start, "end": end, "label": f"{start} to {end}"}
+    elif last:
+        days = int(last[1]) * {"day": 1, "week": 7, "month": 30}[last[2]]
+        start = DATA_AS_OF - dt.timedelta(days=days)
+        time = {"mode": "window", "start": start, "end": DATA_AS_OF, "label": f"{start} to {DATA_AS_OF}"}
+    return {"seeds": link(question), "intent": intent, "target_type": target, "time": time}
+
+
+def temporal_score(date: str | None, time: dict, p: dict) -> float:
+    """Step 6: undated snapshot facts are neutral (0.5). Dated facts: alignment to the asked window, else freshness."""
+    if not date:
+        return 0.5
+    t = _d(date)
+    if time["mode"] == "window":
+        gap = 0 if time["start"] <= t <= time["end"] else min(abs((t - time["start"]).days), abs((t - time["end"]).days))
+        return math.exp(-math.log(2) / p["align_half_life_days"] * gap)
+    return 0.5 ** (max((DATA_AS_OF - t).days, 0) / p["half_life_days"])
+
+
+class FactEmbeddings:
+    """Gemini embeddings for every fact sentence, built once and cached to disk (one vector per fact)."""
+
+    def __init__(self):
+        import hashlib
+        import json
+        import numpy as np
+        from .rag import CACHE_DIR, EMBED_DIM, EMBED_MODEL, Embedder
+        texts = sorted({u["text"] for u in UNITS} | {COVERAGE})
+        self.row = {t: i for i, t in enumerate(texts)}
+        self.embedder = Embedder()
+        h = hashlib.sha1((EMBED_MODEL + str(EMBED_DIM) + json.dumps(texts)).encode()).hexdigest()[:12]
+        f = CACHE_DIR / f"graphfacts_{h}.npy"
+        if f.exists():
+            self.m = np.load(f)
+        else:
+            self.m = self.embedder.embed(texts, "RETRIEVAL_DOCUMENT")
+            CACHE_DIR.mkdir(parents=True, exist_ok=True)
+            np.save(f, self.m)
+        self.status = f"Gemini embeddings: {len(texts)} evidence units, {self.m.shape[1]}-d"
+
+    def scores(self, question: str, texts: list[str]):
+        import numpy as np
+        if not hasattr(self, "_q"):
+            self._q = {}
+        if question not in self._q:  # one embedding call per distinct question
+            self._q[question] = self.embedder.embed([question], "RETRIEVAL_QUERY")[0]
+        qv = self._q[question]
+        return np.array([float(self.m[self.row[t]] @ qv) if t in self.row else 0.0 for t in texts])
+
+
+def semantic_scores(question: str, texts: list[str], emb: "FactEmbeddings | None" = None) -> tuple[list[float], str]:
+    """Step 5: cosine similarity of question and fact embeddings (BM25 keyword match if embeddings are unavailable),
+    min-max normalised over the candidates so it sits on the same 0-1 scale as the other terms."""
+    import numpy as np
+    method = "bm25"
+    if emb is not None:
+        try:
+            raw, method = emb.scores(question, texts), "embeddings"
+        except Exception:  # noqa: BLE001 - quota or network: fall back, don't fail the question
+            emb = None
+    if emb is None:
+        from .rag import BM25
+        raw = BM25(texts).scores(question)
+    lo, hi = float(np.min(raw)), float(np.max(raw))
+    return ([(float(x) - lo) / (hi - lo) if hi > lo else 0.0 for x in raw], method)
+
+
+def retrieve_hybrid(question: str, weights: dict | None = None, params: dict | None = None,
+                    emb: "FactEmbeddings | None" = None) -> dict:
+    t0 = time_mod.perf_counter()
+    w = {**DEFAULT_WEIGHTS, **(weights or {})}
+    p = {**DEFAULT_PARAMS, **(params or {})}
+    parsed = parse_question(question)
+    seeds = parsed["seeds"]
+    base = {"method": "hybrid", "parsed": parsed, "seeds": seeds, "bridges": [], "bridge_used": [], "nodes": [],
+            "facts": [], "scored": [], "paths": [], "weights": w, "params": p, "counts": {}}
+    if not seeds:
+        base["ms"] = round((time_mod.perf_counter() - t0) * 1000)
+        return base
+
+    # Step 2: bounded traversal (max_hops from any seed)
+    dist = {s: nx.single_source_shortest_path_length(UG, s, cutoff=p["max_hops"] + 1) for s in seeds}
+    hop = lambda n: min(dist[s].get(n, 99) for s in seeds)  # noqa: E731
+    in_scope = {n for n in UG.nodes if hop(n) <= p["max_hops"]}
+
+    # Step 3: bridge nodes (direct edge to 2+ seeds). SUPPLY_IN is left out: it links every role to every city, so
+    # it would make every city a "bridge". For a "which companies" question only Company bridges count.
+    bridges = [n for n in UG.nodes if n not in seeds and sum(BG.has_edge(n, s) for s in seeds) >= 2]
+    used = [b for b in bridges if G.nodes[b]["type"] == parsed["target_type"]] or bridges
+    used_set = set(used)
+    seed_links = parsed["target_type"] in (None, "Signal")
+
+    # Step 4: candidates = evidence units inside the scope (records/profiles: the unit's own node; edge facts: both
+    # ends), then hard filters
+    def in_reach(c):
+        return hop(c["anchor"]) <= p["max_hops"] if "anchor" in c else all(e in in_scope for e in c["ends"])
+    cands = [{**c} for c in UNITS if in_reach(c)]
+    n_cands = len(cands)
+    tm = parsed["time"]
+    if tm["mode"] == "window":  # hard filter: dated evidence outside the asked window is not eligible
+        cands = [c for c in cands if not c["date"] or tm["start"] <= _d(c["date"]) <= tm["end"]]
+
+    # Steps 5-8: score every candidate, combine, rank
+    sem, sem_method = semantic_scores(question, [c["text"] for c in cands], emb)
+    ww = dict(w)
+    if len(seeds) < 2:  # one entity: no bridges exist, so share the bridge weight across the other terms
+        ww["bridge"] = 0.0
+    tot = sum(ww.values()) or 1.0
+    ww = {k: x / tot for k, x in ww.items()}
+    for c, s in zip(cands, sem):
+        c["semantic"] = round(s, 3)
+        pts = [c["anchor"]] if "anchor" in c else c["ends"]
+        c["graph"] = round(sum(math.exp(-p["lam"] * min(dist[sd].get(e, 99) for e in pts)) for sd in seeds) / len(seeds), 3)
+        c["temporal"] = round(temporal_score(c["date"], tm, p), 3)
+        # bridge evidence: touches a bridge node; or, when the question is about the named entities themselves
+        # (no answer type such as "which companies"), an edge fact that directly links two of them
+        c["bridge"] = int(any(e in used_set for e in c["ends"])
+                          or (seed_links and c["rel"] in EDGE_FACT_RELS and sum(e in seeds for e in c["ends"]) >= 2))
+        c["score"] = round(ww["semantic"] * c["semantic"] + ww["graph"] * c["graph"]
+                           + ww["temporal"] * c["temporal"] + ww["bridge"] * c["bridge"], 4)
+    cands.sort(key=lambda c: -c["score"])
+    for i, c in enumerate(cands, 1):
+        c["rank"] = i
+
+    # Step 9: select (threshold, capped at top-K, never fewer than min_keep) + the coverage fact
+    sel = [c for c in cands if c["score"] >= p["min_score"]][: p["top_k"]]
+    if len(sel) < p["min_keep"]:
+        sel = cands[: p["min_keep"]]
+    facts = [{**c} for c in sel] + [{"text": COVERAGE, "src": "MT-03", "rel": "COVERAGE", "ends": [], "score": None}]
+    for i, f in enumerate(facts, 1):
+        f["id"] = f"F{i}"
+    paths = []
+    for a_, b_ in combinations(seeds, 2):
+        try:
+            paths.append(nx.shortest_path(UG, a_, b_))
+        except nx.NetworkXNoPath:
+            pass
+    nodes = list(dict.fromkeys(seeds + [e for f in facts for e in f["ends"]]))
+    base.update({"bridges": bridges, "bridge_used": used, "nodes": nodes, "facts": facts, "scored": cands,
+                 "paths": paths, "semantic_method": sem_method, "weights_effective": ww,
+                 "counts": {"graph_nodes": G.number_of_nodes(), "graph_edges": G.number_of_edges(),
+                            "nodes_in_scope": len(in_scope), "candidates": n_cands,
+                            "after_filters": len(cands), "selected": len(sel)},
+                 "ms": round((time_mod.perf_counter() - t0) * 1000)})
+    return base
 
 
 def dot(nodes: list[str], seeds: list[str], paths: list[list[str]], limit: int = 40) -> str:
