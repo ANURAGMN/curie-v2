@@ -874,6 +874,51 @@
       ]
     },
     {
+      "label": "TARGETS",
+      "fromNodeLabel": "Signal",
+      "toNodeLabel": "Company",
+      "dataSourceGroup": {
+        "externalDataSource": {
+          "enabled": true,
+          "catalog": "curie_pg",
+          "schema": "public",
+          "table": "edge_targets",
+          "mappedField": [
+            {
+              "sourceFieldName": "id",
+              "targetFieldName": "id"
+            },
+            {
+              "sourceFieldName": "from_id",
+              "targetFieldName": "from_id"
+            },
+            {
+              "sourceFieldName": "to_id",
+              "targetFieldName": "to_id"
+            },
+            {
+              "sourceFieldName": "src",
+              "targetFieldName": "src"
+            }
+          ]
+        }
+      },
+      "id": [
+        {
+          "name": "id",
+          "type": "STRING"
+        }
+      ],
+      "fromKey": "from_id",
+      "toKey": "to_id",
+      "attribute": [
+        {
+          "name": "src",
+          "type": "STRING"
+        }
+      ]
+    },
+    {
       "label": "FOR_ROLE",
       "fromNodeLabel": "Posting",
       "toNodeLabel": "Role",
