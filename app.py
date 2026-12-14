@@ -27,6 +27,7 @@ from curie.data import COMPANIES, CORPUS_SUMMARY, DOCS, ROLES, SIGNALS, SKILLS, 
 from curie.engine import PRICE_IN, PRICE_OUT, ask  # noqa: E402
 from curie import llm  # noqa: E402
 from curie import graph as kg  # noqa: E402
+from curie import graph_eval  # noqa: E402
 from curie.llm import backend  # noqa: E402
 from curie.evals import CASES, expected, score  # noqa: E402
 from curie.rag import Index, set_index  # noqa: E402
@@ -205,12 +206,46 @@ with tab_rag:
 
 # ---------------------------------------------------------------- GraphRAG
 GRAPH_EXAMPLES = [
-    "Who is hiring a Pricing Analyst in Kraków, and what do they pay?",
     "Which companies compete with Transitly for GenAI engineers in Bengaluru?",
+    "Who is hiring a Pricing Analyst in Kraków, and what do they pay?",
+    "What happened in Bengaluru in October 2026?",
     "How could a Data Scientist move into Product Manager work, and which skills bridge the gap?",
     "What is Kestrel Cloud doing in Hyderabad, and how does it affect Cloud Security Engineer hiring there?",
     "Is Mumbai a good place to hire DevOps / SRE engineers?",
 ]
+GRAPH_METHODS = {"Hybrid relevance scoring (recommended)": "hybrid", "PPR baseline (previous method)": "ppr"}
+HOW_IT_WORKS = r"""
+Every question goes through the same nine steps. Steps 1–9 take tens of milliseconds and use at most one embedding call; only
+the answer itself uses the LLM.
+
+| Step | What happens | Example: *"Which companies compete with Transitly for GenAI engineers in Bengaluru?"* |
+|---|---|---|
+| 1. Parse | Match names to graph entities (no LLM); detect the **intent** (what kind of node the answer is made of) and any **time window** | Entities: Transitly, GenAI Engineer, Bengaluru · intent: *company* · time: none, so prefer recent |
+| 2. Traverse | Keep nodes within **2 hops** of any entity | 175 of 176 nodes (this graph is small and dense) |
+| 3. Bridges | Nodes with a direct, specific link to **2+ entities**. For "which companies" only Company bridges count; the blanket SUPPLY_IN relation is ignored | Meridian AI, FareWise Labs (each HIRES GenAI Engineer and HAS_HUB Bengaluru) |
+| 4. Candidates | Every **evidence unit** in reach: one per posting, signal and brief (with all its links), one per structural edge (hub, hiring, skill, supply), one profile per entity | ≈400 units |
+| 5. Hard filters | Rules, not scores: dated evidence outside an asked time window is dropped | "in October 2026" keeps only October evidence |
+| 6. Score | Four scores per unit, each 0–1 (below) | |
+| 7. Combine | Weighted sum | |
+| 8. Rank | Sort by final score | The poaching signal ranks #1 |
+| 9. Select | Keep units above the threshold, capped at top-K (never fewer than 8), plus a fixed coverage fact; number them [F1]…[Fn] | The LLM answers only from these and cites them |
+
+**The score**
+"""
+SCORE_TERMS = """
+| Term | Formula | What it rewards |
+|---|---|---|
+| **Semantic** | cosine(question embedding, unit embedding), min-max scaled over the candidates. Falls back to BM25 keyword match if embeddings are unavailable | Wording that matches the question |
+| **Graph** | average over the question's entities of e<sup>−λ·hops</sup> (λ = 0.5: 0 hops → 1.0, 1 → 0.61, 2 → 0.37) | Evidence close to *all* the entities |
+| **Temporal** | No time asked: freshness 0.5<sup>age ÷ half-life</sup> (180 days). Time asked: 1 inside the window, decaying outside it (30-day half-life). Undated snapshot facts: 0.5 | Recent, or on-period, evidence |
+| **Bridge** | 1 if the unit involves a bridge node (or, for questions about the named entities themselves, directly links two of them), else 0 | Multi-hop evidence that connects the entities |
+
+The first three terms follow the relevance-scoring approach (semantic + graph + temporal). The **bridge** term is added
+because, for questions that connect several entities, the answer is often a node *between* them: "Meridian AI has a hub in
+Bengaluru" matches the question's wording poorly and sits no closer than a non-competitor, but it links two of the entities.
+With one entity there are no bridges, so its weight is shared across the other three. Weights are starting values, tuned
+against the retrieval eval below, not universal defaults. A high score means *worth showing the model*, not *proof*.
+"""
 
 
 @st.cache_data
@@ -218,16 +253,49 @@ def graph_communities():
     return kg.communities()
 
 
+@st.cache_resource(show_spinner="Embedding the graph's evidence units once (about 400 sentences)…")
+def load_fact_embeddings():
+    if not API_KEY:
+        return None, "BM25 keyword match (no Gemini key)"
+    try:
+        fe = kg.FactEmbeddings()
+        return fe, fe.status
+    except Exception as e:  # noqa: BLE001
+        return None, f"BM25 keyword match (embedding failed: {type(e).__name__}: {str(e)[:120]})"
+
+
+def graph_settings() -> tuple[dict, dict]:
+    with st.expander("Scoring settings"):
+        st.caption("Weights are normalised to sum to 1. Change them and ask again to see the ranking move.")
+        c = st.columns(4)
+        w = {"semantic": c[0].slider("Semantic weight", 0.0, 1.0, kg.DEFAULT_WEIGHTS["semantic"], 0.05),
+             "graph": c[1].slider("Graph weight", 0.0, 1.0, kg.DEFAULT_WEIGHTS["graph"], 0.05),
+             "temporal": c[2].slider("Temporal weight", 0.0, 1.0, kg.DEFAULT_WEIGHTS["temporal"], 0.05),
+             "bridge": c[3].slider("Bridge weight", 0.0, 1.0, kg.DEFAULT_WEIGHTS["bridge"], 0.05)}
+        d = st.columns(4)
+        p = {"lam": d[0].slider("λ (distance decay)", 0.1, 2.0, kg.DEFAULT_PARAMS["lam"], 0.1),
+             "half_life_days": d[1].slider("Freshness half-life (days)", 30, 720, kg.DEFAULT_PARAMS["half_life_days"], 30),
+             "top_k": d[2].slider("Top-K", 5, 60, kg.DEFAULT_PARAMS["top_k"], 5),
+             "min_score": d[3].slider("Minimum score", 0.0, 1.0, kg.DEFAULT_PARAMS["min_score"], 0.05)}
+    return w, p
+
+
 with tab_graph:
     gs = kg.stats()
-    st.caption("Same simulated data, modeled as a property graph. Vector RAG finds passages that *sound* similar; GraphRAG follows "
-               "*relationships* (company → hub → talent pool, role → skill → adjacent skill), so multi-hop questions get the "
-               "connecting facts. Built with networkx in-process; the same schema runs on PuppyGraph (see `puppygraph/` in the repo).")
+    st.caption("The same simulated data as a property graph. Vector RAG finds passages that *sound* like the question; "
+               "GraphRAG follows *relationships* (company → hub → city, role → skill → adjacent skill) and scores every piece "
+               "of evidence on four signals before the LLM sees it. Built with networkx in-process; the same schema runs on "
+               "PuppyGraph (see `puppygraph/` in the repo).")
     m1, m2, m3, m4 = st.columns(4)
     m1.metric("Nodes", gs["nodes"])
     m2.metric("Edges", gs["edges"])
-    m3.metric("Node types", len(gs["node_types"]))
+    m3.metric("Evidence units", len(kg.UNITS))
     m4.metric("Edge types", len(gs["edge_types"]))
+    with st.expander("How GraphRAG retrieves evidence: steps and scoring", expanded=False):
+        st.markdown(HOW_IT_WORKS)
+        st.latex(r"\text{Score} = w_s S_{\text{semantic}} + w_g S_{\text{graph}} + w_t S_{\text{temporal}} + w_b S_{\text{bridge}}"
+                 r"\qquad (0.40,\ 0.25,\ 0.15,\ 0.20)")
+        st.markdown(SCORE_TERMS, unsafe_allow_html=True)
     with st.expander("Graph schema"):
         c1, c2 = st.columns(2)
         c1.dataframe(pd.DataFrame(gs["node_types"].items(), columns=["node label", "count"]), hide_index=True, width="stretch")
@@ -236,9 +304,13 @@ with tab_graph:
                 "(Role)-[:SUPPLY_IN {talent_pool, median_salary_usd, attrition_pct, ...}]->(Location)\n"
                 "(Role)-[:NEEDS]->(Skill)-[:ADJACENT_TO]-(Skill)\n"
                 "(Company)-[:POSTED]->(Posting)-[:FOR_ROLE]->(Role)   (Posting)-[:LOCATED_IN]->(Location)   (Posting)-[:REQUIRES]->(Skill)\n"
-                "(Signal)-[:ABOUT]->(Company)   (Signal)-[:AT]->(Location)   (Brief)-[:COVERS]->(Role|Location)", language="text")
+                "(Signal)-[:ABOUT]->(Company)   (Signal)-[:TARGETS]->(Company)   (Signal)-[:AT]->(Location)\n"
+                "(Brief)-[:COVERS]->(Role|Location)", language="text")
+        st.caption("TARGETS edges come from the signal text: a company named in a signal (e.g. 'hiring GenAI engineers away "
+                   "from Transitly') is linked to it, so the evidence is reachable from that company.")
 
     st.markdown("#### Ask the graph")
+
     def _pick_example():
         if ss.g_ex != "(type your own)":
             ss.g_q = ss.g_ex
@@ -246,6 +318,8 @@ with tab_graph:
     ss.setdefault("g_q", GRAPH_EXAMPLES[0])
     st.selectbox("Example", ["(type your own)"] + GRAPH_EXAMPLES, key="g_ex", on_change=_pick_example)
     gq = st.text_input("Question", key="g_q")
+    gm = GRAPH_METHODS[st.radio("Retrieval method", list(GRAPH_METHODS), horizontal=True)]
+    weights, params = graph_settings() if gm == "hybrid" else (None, None)
     cc1, cc2 = st.columns([1, 3])
     compare = cc2.checkbox("Also answer with vector RAG (Quick mode) for comparison", value=False,
                            help="Uses one more question from your session allowance.")
@@ -253,9 +327,15 @@ with tab_graph:
         if ss.used >= MAX_Q:
             st.warning("Session question limit reached.")
         else:
-            ctx = kg.retrieve(gq)
+            if gm == "hybrid":
+                fe, fe_status = load_fact_embeddings()
+                ctx = kg.retrieve_hybrid(gq, weights=weights, params=params, emb=fe)
+                ctx["semantic_status"] = fe_status if ctx.get("semantic_method") == "embeddings" else \
+                    "BM25 keyword match (" + ("embeddings unavailable" if fe is None else "embedding call failed") + ")"
+            else:
+                ctx = {**kg.retrieve(gq), "method": "ppr"}
             out = kg.answer(gq, ctx, [model] + [m for m in llm.preferred_order() if m != model]) if API_KEY else \
-                {"answer": "No Gemini key set: showing retrieved graph facts only.", "model": None, "ms": 0}
+                {"answer": "No Gemini key set: showing the retrieved evidence only.", "model": None, "ms": 0}
             qid = uuid.uuid4().hex[:12]
             telemetry.log_graph(qid, gq, ctx, out)
             ss.used += 1
@@ -265,13 +345,14 @@ with tab_graph:
     last = ss.get("g_last")
     if last:
         ctx, out = last["ctx"], last["out"]
-        left, right = st.columns([3, 2]) if "rag" not in last else st.columns(2)
-        with left:
-            st.markdown("**GraphRAG answer**")
+        name = lambda n: kg.G.nodes[n]["name"]  # noqa: E731
+        cols = st.columns(2) if "rag" in last else [st.container()]
+        with cols[0]:
+            st.markdown(f"**GraphRAG answer** · {'hybrid relevance scoring' if ctx.get('method') == 'hybrid' else 'PPR baseline'}")
             st.markdown(out["answer"])
             g, c = out.get("grounding", {}), out.get("citations", {})
             if out.get("model"):
-                st.caption(f"graphrag · {out['model']} · retrieval {ctx['ms']} ms + generation {out['ms']/1000:.1f}s · "
+                st.caption(f"{out['model']} · retrieval {ctx['ms']} ms + generation {out['ms']/1000:.1f}s · "
                            f"{out['tokens_in'] + out['tokens_out']:,} tokens · ~${out['cost_usd']:.4f} · "
                            + (f"{g['grounded']}/{g['figures']} figures grounded" if g.get("figures") else "no figures stated")
                            + f" · {c.get('cited', 0)} facts cited" + (f" · **invalid: {', '.join(c['invalid'])}**" if c.get("invalid") else ""))
@@ -280,32 +361,82 @@ with tab_graph:
             for fb in out.get("fallbacks", []):
                 st.caption(f"Skipped {fb['model']} (quota or busy), failed over.")
         if "rag" in last:
-            with right:
+            with cols[1]:
                 st.markdown("**Vector RAG answer (Quick mode)**")
                 res, _ = last["rag"]
                 st.markdown(res.answer or "_No answer._")
                 gg = res.grounding
                 st.caption(f"{res.model} · {res.latency_ms/1000:.1f}s · {res.input_tokens + res.output_tokens:,} tokens · "
                            + (f"{gg['grounded']}/{gg['figures']} figures grounded" if gg.get("figures") else "no figures stated"))
+
+        st.markdown("##### How this answer was retrieved")
+        if ctx.get("method") == "hybrid":
+            pq, cn = ctx["parsed"], ctx["counts"]
+            a1, a2, a3 = st.columns(3)
+            a1.markdown("**1 · Entities**  \n" + (", ".join(f"{name(n)} ({kg.G.nodes[n]['type']})" for n in ctx["seeds"]) or "none found"))
+            a2.markdown(f"**1 · Intent**  \n{pq['intent']}" + (f" (answer is a {pq['target_type']})" if pq["target_type"] else ""))
+            a3.markdown(f"**1 · Time**  \n{pq['time']['label']}")
+            if ctx["seeds"]:
+                st.markdown(f"**2–5 · Scope and candidates:** {cn['graph_nodes']} nodes → {cn['nodes_in_scope']} within "
+                            f"{ctx['params']['max_hops']} hops → {cn['candidates']} evidence units → {cn['after_filters']} after "
+                            f"hard filters → **{cn['selected']} selected** (+ coverage fact)")
+                st.markdown("**3 · Bridges:** " + (", ".join(f"{name(b)} ({kg.G.nodes[b]['type']})" for b in ctx["bridge_used"][:10])
+                                                     if ctx["bridge_used"] else "none (one entity, or nothing links two of them)")
+                            + ("" if len(ctx["bridge_used"]) == len(ctx["bridges"]) else
+                               f"  \n<span style='color:gray'>Other bridges not used for this intent: "
+                               f"{', '.join(name(b) for b in ctx['bridges'] if b not in ctx['bridge_used'])[:200]}</span>"),
+                            unsafe_allow_html=True)
+                we = ctx["weights_effective"]
+                st.markdown(f"**6–8 · Scores** · semantic via {ctx.get('semantic_status', ctx.get('semantic_method'))} · "
+                            f"weights used: semantic {we['semantic']:.2f}, graph {we['graph']:.2f}, temporal {we['temporal']:.2f}, "
+                            f"bridge {we['bridge']:.2f}")
+                top = pd.DataFrame(ctx["scored"][:40])
+                top["selected"] = top["rank"] <= cn["selected"]
+                st.dataframe(top[["rank", "score", "semantic", "graph", "temporal", "bridge", "selected", "text", "src"]],
+                             hide_index=True, width="stretch", height=380,
+                             column_config={"score": st.column_config.ProgressColumn("score", min_value=0, max_value=1, format="%.3f"),
+                                            "text": st.column_config.TextColumn("evidence", width="large")})
+                st.caption("Top 40 of all candidates. Rows marked *selected* went to the model, numbered F1, F2… in this order.")
         else:
-            with right:
-                st.markdown("**Linked entities**")
-                st.write(", ".join(kg.G.nodes[n]["name"] + f" ({kg.G.nodes[n]['type']})" for n in ctx["seeds"]) or "none")
-                if ctx.get("bridges"):
-                    st.markdown("**Bridge nodes** (touch 2+ entities)")
-                    st.write(", ".join(kg.G.nodes[n]["name"] for n in ctx["bridges"][:12]))
-                for p in ctx["paths"]:
-                    st.caption("Path: " + " → ".join(kg.G.nodes[n]["name"] for n in p))
+            st.markdown("**Entities:** " + (", ".join(f"{name(n)} ({kg.G.nodes[n]['type']})" for n in ctx["seeds"]) or "none")
+                        + "  \n**Method:** personalized PageRank from the entities ranks the neighbourhood; nodes touching 2+ "
+                          "entities are kept first; each edge between kept nodes becomes a fact.")
+            if ctx.get("bridges"):
+                st.markdown("**Bridge nodes:** " + ", ".join(name(n) for n in ctx["bridges"][:12]))
+        for pth in ctx.get("paths", []):
+            st.caption("Path between entities: " + " → ".join(name(n) for n in pth))
         if ctx["nodes"]:
-            st.markdown("**Retrieved subgraph** (black outline: linked entities; red edges: paths between them)")
+            st.markdown("**Evidence subgraph** (black outline: question entities; red edges: shortest paths between them)")
             st.graphviz_chart(kg.dot(ctx["nodes"], ctx["seeds"], ctx["paths"]), width="stretch")
-        with st.expander(f"Graph facts sent to the model ({len(ctx['facts'])})"):
+        with st.expander(f"9 · Evidence sent to the model ({len(ctx['facts'])} facts)"):
             st.dataframe(pd.DataFrame(ctx["facts"])[["id", "text", "src"]] if ctx["facts"] else pd.DataFrame(),
                          hide_index=True, width="stretch")
 
+    st.markdown("#### Retrieval evaluation")
+    st.caption("Did the right evidence reach the top K, before any LLM is involved? Each test question lists the evidence a "
+               "good answer needs; the same questions run through each method. Precision@K: share of the top K that is "
+               "relevant. Recall@K: share of the needed evidence found. MRR: 1 ÷ rank of the first relevant item. "
+               "nDCG@K: are the needed items near the top. No LLM calls; with a Gemini key, one embedding call per question.")
+    e1, e2 = st.columns([1, 3])
+    k_eval = e2.slider("K", 5, 25, 10, 5, key="g_eval_k")
+    if e1.button("Run retrieval eval"):
+        fe, fe_status = load_fact_embeddings()
+        ss.g_eval = {"k": k_eval, "res": graph_eval.evaluate(k=k_eval, emb=fe), "semantic": fe_status}
+    if ss.get("g_eval"):
+        ev = ss.g_eval
+        st.dataframe(pd.DataFrame([{"method": m, **v["mean"]} for m, v in ev["res"].items()]).rename(
+            columns=lambda c: c.replace("@K", f"@{ev['k']}")), hide_index=True, width="stretch")
+        st.caption(f"Semantic term computed with: {ev['semantic']}. Six labelled questions: indicative, not a benchmark.")
+        pick = st.selectbox("Per-question results for", list(ev["res"]))
+        st.dataframe(pd.DataFrame(ev["res"][pick]["cases"]).assign(missing=lambda d: d["missing"].map(lambda x: "; ".join(x) or "–")),
+                     hide_index=True, width="stretch")
+    with st.expander("Test questions and the evidence each one needs"):
+        st.dataframe(pd.DataFrame([{"id": c["id"], "question": c["question"], "needs": " · ".join(c["needs"])}
+                                   for c in graph_eval.CASES]), hide_index=True, width="stretch")
+
     st.markdown("#### Pattern queries (openCypher)")
-    st.caption("Questions that are hard for vector search but natural for a graph. The openCypher shown is what you would run "
-               "on PuppyGraph; here the same traversal runs in Python over the in-memory graph.")
+    st.caption("Questions with a known shape don't need scoring: run them as exact graph queries. The openCypher shown is "
+               "what you would run on PuppyGraph; here the same traversal runs in Python over the in-memory graph.")
     pname = st.selectbox("Pattern", list(kg.PATTERNS))
     pat = kg.PATTERNS[pname]
     companies = [c["company"] for c in COMPANIES]
@@ -330,8 +461,8 @@ with tab_graph:
         st.info("No matches.")
 
     st.markdown("#### Global view: communities")
-    st.caption("Louvain community detection over companies, locations, roles, skills, signals and briefs. This is the "
-               "'global search' half of GraphRAG: clusters of the market that move together. Summaries are built from the graph, so they cost no model calls.")
+    st.caption("Louvain community detection over companies, locations, roles, skills, signals and briefs: clusters of the "
+               "market that move together. Summaries are built from the graph, so they cost no model calls.")
     st.dataframe(pd.DataFrame(graph_communities()), hide_index=True, width="stretch")
 
 # ---------------------------------------------------------------- Evals
