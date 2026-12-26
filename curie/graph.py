@@ -572,6 +572,14 @@ def answer(question: str, ctx: dict, models: list[str]) -> dict:
         out["answer"] = "I couldn't link this question to anything in the graph. Name a company, city, role or skill that Curie tracks."
         return out
     client = llm.make_client()
+    from .engine import COMPONENTS, _tok
+    parts = {"Instructions": PROMPT.split("Question:")[0].strip(), "Tools": "", "Knowledge": facts_txt,
+             "Memory": "", "State": "", "Steps so far": "", "Query": question}
+    comps = {k: {"tokens_est": _tok(len(parts.get(k, ""))), "chars": len(parts.get(k, "")),
+                 "items": (len(ctx["facts"]) if k == "Knowledge" else int(bool(parts.get(k)))), "text": parts.get(k, "")[:8000]}
+             for k in COMPONENTS}
+    out["context"] = {"agent": "graphrag", "components": comps, "tokens_est": sum(v["tokens_est"] for v in comps.values()),
+                      "prompt_tokens": None, "duplicated_state": []}
     t0 = time.perf_counter()
     for m in models:
         if llm.is_cooling(m):
@@ -581,6 +589,7 @@ def answer(question: str, ctx: dict, models: list[str]) -> dict:
             out["answer"], out["model"] = (r.text or "").strip(), m
             u = r.usage_metadata
             out["tokens_in"] = getattr(u, "prompt_token_count", 0) or 0
+            out["context"]["prompt_tokens"] = out["tokens_in"]
             out["tokens_out"] = (getattr(u, "candidates_token_count", 0) or 0) + (getattr(u, "thoughts_token_count", 0) or 0)
             break
         except Exception as e:  # noqa: BLE001

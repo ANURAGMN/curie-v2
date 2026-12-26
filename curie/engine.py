@@ -51,6 +51,9 @@ class Result:
     grounding: dict = field(default_factory=dict)
     citations: dict = field(default_factory=dict)
     prompt_version: str = PROMPT_VERSION
+    contexts: list[dict] = field(default_factory=list)   # what each model call actually received, by component
+    session_state: dict = field(default_factory=dict)     # ADK session state at the end of the run
+    memory: dict = field(default_factory=dict)            # conversation memory passed in, if any
 
     @property
     def cost_usd(self) -> float:
@@ -84,6 +87,85 @@ def _numbers(v: Any, out: list[float]) -> None:
             _numbers(x, out)
 
 
+SPECIALISTS = ("talent_intelligence", "universe", "signals", "braindesk")
+HISTORY_HEAD = "Conversation so far (for context only):"
+COMPONENTS = {  # order and meaning follow the context-engineering survey's C = A(c_instr, c_know, c_tools, c_mem, c_state, c_query)
+    "Instructions": "System instructions and rules for this agent",
+    "Tools": "Tool definitions the model can call (names, descriptions, parameter schemas)",
+    "Knowledge": "Data returned by tools, retrieved passages and specialist answers",
+    "Memory": "Earlier conversation turns carried into this question",
+    "State": "Outputs of earlier agents in this run, injected from session state",
+    "Steps so far": "This agent's own tool calls earlier in the same run",
+    "Query": "The question (or the calling agent's request)",
+}
+
+
+def _tok(chars: int) -> int:
+    return max(0, round(chars / 4))  # rough: about 4 characters per token
+
+
+def snapshot(agent: str, llm_request, state: dict) -> dict:
+    """Split one model request into context components, with sizes and the raw text."""
+    comp = {k: [] for k in COMPONENTS}
+    cfg = llm_request.config
+    si = getattr(cfg, "system_instruction", None) if cfg else None
+    instr = si if isinstance(si, str) else "".join(p.text or "" for p in (si.parts if si and si.parts else []))
+    for key in ("plan", "findings"):  # ADK templates {plan}/{findings} into the instruction: that part is state
+        v = state.get(key)
+        if isinstance(v, str) and len(v) > 20 and v in instr:
+            instr = instr.replace(v, f"<{key} from session state: {len(v):,} chars>")
+            comp["State"].append(f"[{key}]\n{v}")
+    comp["Instructions"].append(instr)
+    for t in (getattr(cfg, "tools", None) or []):
+        for fd in (getattr(t, "function_declarations", None) or []):
+            try:
+                comp["Tools"].append(json.dumps(fd.model_dump(exclude_none=True, mode="json"), ensure_ascii=False))
+            except Exception:  # noqa: BLE001
+                comp["Tools"].append(getattr(fd, "name", "tool"))
+    first_user = True
+    for c in llm_request.contents or []:
+        shared = False  # once a "For context:" part starts, the rest of that message is shared history
+        for p in c.parts or []:
+            if p.text and not getattr(p, "thought", False):
+                txt = p.text
+                if c.role == "user" and (shared or txt.startswith("For context:")) and not first_user:
+                    shared = True
+                    comp["State"].append("[shared history] " + txt)
+                    continue
+                if c.role == "user" and first_user:
+                    first_user = False
+                    if txt.startswith(HISTORY_HEAD) and "\n\nNew question: " in txt:
+                        hist, q = txt.split("\n\nNew question: ", 1)
+                        comp["Memory"].append(hist)
+                        txt = q
+                    comp["Query"].append(txt)
+                elif c.role == "user" and txt.startswith("For context:"):
+                    # ADK's shared history: what earlier agents in this run said, quoted for this agent
+                    comp["State"].append("[shared history] " + txt)
+                elif c.role == "user":
+                    comp["Query"].append(txt)
+                else:
+                    comp["Steps so far"].append(txt)
+            elif p.function_call:
+                fc = p.function_call
+                comp["Steps so far"].append(f"call {fc.name}({json.dumps(dict(fc.args or {}), ensure_ascii=False)})")
+            elif p.function_response:
+                fr = p.function_response
+                body = json.dumps(fr.response, ensure_ascii=False, default=str)
+                label = "specialist" if fr.name in SPECIALISTS else ("retrieved passages" if fr.name == "search_corpus" else "tool data")
+                comp["Knowledge"].append(f"[{fr.name} · {label}]\n{body}")
+    # the same earlier-agent output can arrive twice: templated into the instruction and in the shared history
+    dup = [k for k in ("plan", "findings") if isinstance(state.get(k), str) and len(state[k]) > 20
+           and any(state[k][:200] in x for x in comp["State"] if x.startswith("[shared history]"))
+           and any(x.startswith(f"[{k}]") for x in comp["State"])]
+    out = {}
+    for k, parts in comp.items():
+        text = "\n\n".join(x for x in parts if x)
+        out[k] = {"tokens_est": _tok(len(text)), "chars": len(text), "items": len([x for x in parts if x]), "text": text[:8000]}
+    return {"agent": agent, "components": out, "tokens_est": sum(v["tokens_est"] for v in out.values()),
+            "prompt_tokens": None, "duplicated_state": dup}
+
+
 class RecorderPlugin(BasePlugin):
     def __init__(self, res: Result):
         super().__init__(name="curie_recorder")
@@ -92,6 +174,12 @@ class RecorderPlugin(BasePlugin):
 
     async def before_model_callback(self, *, callback_context, llm_request):
         self._t["m" + callback_context.agent_name] = time.perf_counter()
+        try:
+            st_ = callback_context.state.to_dict() if hasattr(callback_context.state, "to_dict") else dict(callback_context.state)
+            self.res.contexts.append(snapshot(callback_context.agent_name, llm_request, st_))
+        except Exception as e:  # noqa: BLE001 - inspection must never break a run
+            self.res.contexts.append({"agent": callback_context.agent_name, "components": {}, "tokens_est": 0,
+                                      "prompt_tokens": None, "error": str(e)[:200]})
         return None
 
     async def after_model_callback(self, *, callback_context, llm_response):
@@ -100,6 +188,10 @@ class RecorderPlugin(BasePlugin):
         if llm_response.partial:
             return None
         r.llm_calls += 1
+        for c in reversed(r.contexts):  # attach the model-reported prompt size to this agent's latest request
+            if c["agent"] == callback_context.agent_name and c["prompt_tokens"] is None:
+                c["prompt_tokens"] = (u.prompt_token_count if u else None) or 0
+                break
         if u:
             r.input_tokens += u.prompt_token_count or 0
             r.output_tokens += (u.candidates_token_count or 0) + (getattr(u, "thoughts_token_count", 0) or 0)
@@ -189,7 +281,8 @@ async def _run(question: str, mode: str, model: str, history: list[dict] | None)
     prompt = question
     if history and mode == "quick":
         ctx = "\n".join(f"{h['role'].upper()}: {h['content'][:600]}" for h in history[-4:])
-        prompt = f"Conversation so far (for context only):\n{ctx}\n\nNew question: {question}"
+        prompt = f"{HISTORY_HEAD}\n{ctx}\n\nNew question: {question}"
+        res.memory = {"turns": len(history[-4:]), "chars": len(ctx), "text": ctx}
     msg = types.Content(role="user", parts=[types.Part(text=prompt)])
     final_by_agent: dict[str, str] = {}
     t0 = time.perf_counter()
@@ -204,6 +297,11 @@ async def _run(question: str, mode: str, model: str, history: list[dict] | None)
     except Exception as e:  # surface, don't crash the UI
         res.error = f"{type(e).__name__}: {str(e)[:300]}"
     res.latency_ms = round((time.perf_counter() - t0) * 1000)
+    try:
+        sess = await svc.get_session(app_name="curie", user_id="u", session_id=sid)
+        res.session_state = {k: (v if isinstance(v, (int, float, bool)) else str(v)[:6000]) for k, v in (sess.state or {}).items()}
+    except Exception:  # noqa: BLE001
+        pass
     if mode == "deep":
         res.plan = final_by_agent.get("planner", "")
         res.answer = final_by_agent.get("writer", "")
